@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve as resolvePath } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve as resolvePath, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CliError, UsageError } from '../cli/errors.js';
 import { warn } from '../cli/output.js';
@@ -21,7 +21,7 @@ export const STDIN_PATH = '-';
 
 function assertContained(target: string, root: string, what: string): void {
   const step = relative(resolvePath(root), target);
-  if (step === '' || step.startsWith('..') || isAbsolute(step)) {
+  if (step === '' || step === '..' || step.startsWith(`..${sep}`) || isAbsolute(step)) {
     throw new UsageError(
       `${what} resolves outside ${root} and was refused.`,
       'Paths are restricted to the directory the server was started in.',
@@ -59,8 +59,13 @@ export async function readSpecFile(path: string, options: ReadSpecOptions = {}):
   }
 
   try {
-    return JSON.parse(readFileSync(absolute, 'utf8'));
+    const target = realpathSync(absolute);
+    if (options.containWithin !== undefined) {
+      assertContained(target, realpathSync(options.containWithin), path);
+    }
+    return JSON.parse(readFileSync(target, 'utf8'));
   } catch (error) {
+    if (error instanceof UsageError) throw error;
     if (error instanceof SyntaxError) {
       throw new UsageError(`${path} is not valid JSON: ${error.message}`);
     }
@@ -88,8 +93,13 @@ export function loadUnderlay(
 
   let svg: string;
   try {
-    svg = readFileSync(svgPath, 'utf8');
+    const target = realpathSync(svgPath);
+    if (options.containWithin !== undefined) {
+      assertContained(target, realpathSync(options.containWithin), `underlay ${underlay.file}`);
+    }
+    svg = readFileSync(target, 'utf8');
   } catch (error) {
+    if (error instanceof UsageError) throw error;
     throw new UsageError(
       `Cannot read underlay ${underlay.file}: ${error instanceof Error ? error.message : String(error)}`,
       'The path is resolved relative to the spec file.',

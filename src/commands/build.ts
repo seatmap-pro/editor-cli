@@ -9,7 +9,6 @@ import { compileSpec } from '../schema/compile.js';
 import { loadUnderlay, readSpecFile } from '../schema/load.js';
 import { parseSpec } from '../schema/spec.js';
 import { authenticatedContext, createContext } from './context.js';
-import type { ApiClient } from '../api/client.js';
 import type { SeatmapDTO } from '../api/types.js';
 
 const BUILD_OPTIONS = {
@@ -22,12 +21,18 @@ const BUILD_OPTIONS = {
   'force-delete': { type: 'boolean' as const },
 };
 
-async function buildRemovals(client: ApiClient, schemaId: number): Promise<SeatmapDTO> {
-  const current = await client.getJson<SeatmapDTO>(`/api/seatmap/${schemaId}/`);
+export function replacePayload(current: SeatmapDTO, seatmap: SeatmapDTO): SeatmapDTO {
   return {
-    seats: (current.seats ?? []).map((seat) => ({ ...seat, toRemove: true })),
-    rows: [],
-    sectors: (current.sectors ?? []).map((sector) => ({ ...sector, toRemove: true })),
+    ...seatmap,
+    seats: [
+      ...(current.seats ?? []).map((seat) => ({ ...seat, toRemove: true })),
+      ...seatmap.seats,
+    ],
+    sectors: [
+      ...(current.sectors ?? []).map((sector) => ({ ...sector, toRemove: true })),
+      ...seatmap.sectors,
+    ],
+    removeVectorBackground: Boolean(current.vectorBackground) && !seatmap.vectorBackground,
   };
 }
 
@@ -105,6 +110,7 @@ export async function buildCommand(argv: readonly string[]): Promise<void> {
   const forceDelete = boolOption(context.values, 'force-delete');
 
   let payload: SeatmapDTO = compiled.seatmap;
+  let removed: { seats: number; sections: number; underlay: boolean } | undefined;
 
   if (replace) {
     if (schema.created) {
@@ -113,16 +119,20 @@ export async function buildCommand(argv: readonly string[]): Promise<void> {
         'Pass --schema <id> together with --replace.',
       );
     }
-    const removals = await buildRemovals(context.client, schema.id);
+    const current = await context.client.getJson<SeatmapDTO>(`/api/seatmap/${schema.id}/`);
+    payload = replacePayload(current, compiled.seatmap);
+    removed = {
+      seats: (current.seats ?? []).length,
+      sections: (current.sectors ?? []).length,
+      underlay: payload.removeVectorBackground === true,
+    };
+    const underlayNote = removed.underlay
+      ? ' The spec has no underlay, so this also removes the current one.'
+      : '';
     await confirm({
-      question: `Replace the contents of schema ${schema.id} on ${context.target.baseUrl}? This removes ${removals.seats.length} existing seats and ${removals.sectors.length} sections.`,
+      question: `Replace the contents of schema ${schema.id} on ${context.target.baseUrl}? This removes ${removed.seats} existing seats and ${removed.sections} sections.${underlayNote}`,
       assumeYes: context.yes,
     });
-    payload = {
-      ...compiled.seatmap,
-      seats: [...removals.seats, ...compiled.seatmap.seats],
-      sectors: [...removals.sectors, ...compiled.seatmap.sectors],
-    };
   }
 
   if (forceDelete) {
@@ -144,6 +154,7 @@ export async function buildCommand(argv: readonly string[]): Promise<void> {
       schemaId: schema.id,
       schemaCreated: schema.created,
       stats: compiled.stats,
+      removed,
     });
     return;
   }
@@ -151,6 +162,10 @@ export async function buildCommand(argv: readonly string[]): Promise<void> {
   success(
     `Pushed ${compiled.stats.seats} seats in ${compiled.stats.rows} rows across ${compiled.stats.sections} sections`,
   );
+  if (removed) {
+    info(`Removed ${removed.seats} seats and ${removed.sections} sections`);
+    if (removed.underlay) info('Removed the underlay');
+  }
   info(`Venue   ${venue.id}${venue.created ? ' (created)' : ''}`);
   info(`Schema  ${schema.id}${schema.created ? ' (created)' : ''}`);
   if (outPath) info(dim(`Payload written to ${outPath}`));

@@ -53,6 +53,14 @@ export interface SchemaDTO {
   bitmapBackground?: BitmapBackgroundDTO;
 }
 
+export interface SchemaReferenceDTO {
+  id: string;
+  fileName: string;
+  contentType: string;
+  size: number;
+  createdAt: string;
+}
+
 export interface OrganizationDTO {
   id: number;
   name: string;
@@ -70,6 +78,7 @@ export interface OrganizationDTO {
 export interface CreateOrganizationResult extends OrganizationDTO {
   privateKey?: string;
   user?: UserSummary;
+  existingAccount?: boolean;
 }
 
 export interface TenantDTO {
@@ -146,11 +155,13 @@ export interface SectorDTO {
   rlRight?: boolean;
   rlCenter?: boolean;
   rlAlignMode?: string;
+  rowLabelStyle?: string;
   outlineMode?: SectionOutlineMode;
   outlinePaddingTop?: number;
   outlinePaddingRight?: number;
   outlinePaddingBottom?: number;
   outlinePaddingLeft?: number;
+  outlineSimplifiedMode?: boolean;
   titlePosition?: SectionTitlePosition;
   titleFontScale?: number;
   labelVisible?: boolean;
@@ -193,7 +204,9 @@ export interface SeatDTO {
   toRemove?: boolean;
 }
 
-export type SimpleShapeType = 'RECT' | 'CIRCLE' | 'LINE' | 'POLYGON';
+export const PRIMITIVE_SHAPE_TYPES = ['RECT', 'CIRCLE', 'POLYGON', 'LINE'] as const;
+export const SIMPLE_SHAPE_TYPES = [...PRIMITIVE_SHAPE_TYPES, 'EXIT', 'STAIRS'] as const;
+export type SimpleShapeType = (typeof SIMPLE_SHAPE_TYPES)[number];
 
 export type ShapePurpose = 'OBJECT' | 'UNDERLAY' | 'GA' | 'OUTLINE';
 
@@ -267,5 +280,8 @@ export interface SeatmapDTO {
   sectors: SectorDTO[];
   shapes?: ShapeDTO[];
   vectorBackground?: VectorBackgroundDTO;
+  removeVectorBackground?: boolean;
   clientViewBox?: ClientViewBox;
+  autoOutlineDropShadows?: boolean;
+  rowLabelStyle?: string;
 }

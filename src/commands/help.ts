@@ -1,4 +1,5 @@
 import { bold, dim, info } from '../cli/output.js';
+import { SECTION_LAYOUT_GUIDANCE } from '../schema/layoutGuidance.js';
 
 const USAGE = `seatmap <command> [subcommand] [options]
 
@@ -42,6 +43,10 @@ Commands
   schemas import <file> --venue <id>     Import an .smp into a venue
   schemas move <id> --to-venue <id>      Re-parent a schema
   schemas transfer <id...> --to-venue <id> [--source-org <id>] [--target-org <id>]
+  schemas references list <schemaId>
+  schemas references upload <schemaId> <file...>   Upload SVG, PNG, JPEG, or PDF
+  schemas references download <schemaId> <referenceId> --out <file>
+  schemas references delete <schemaId> <referenceId>
 
   events list                 List events
   events show <id>            Show one event
@@ -61,6 +66,9 @@ Build options
 
 MCP options
   --allow-write               Expose the build tool; read-only without it
+
+Section placement
+  ${SECTION_LAYOUT_GUIDANCE.replaceAll('\n', '\n  ')}
 
 Global options
   --profile <name>            Stored profile to use (default: current)

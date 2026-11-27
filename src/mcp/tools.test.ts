@@ -251,6 +251,26 @@ describe('seatmap_build', () => {
     expect(calls).toEqual([{ method: 'GET', path: '/api/seatmap/5/' }]);
   });
 
+  it.each(['shape', 'label', 'table'])('refuses a schema containing only a %s', async (type) => {
+    const calls: ClientCall[] = [];
+    const client = stubClient(calls, {
+      'GET /api/seatmap/5/': {
+        sectors: [],
+        rows: [],
+        seats: [],
+        shapes: [{ id: 'saved-artwork', type }],
+      },
+    });
+
+    await expect(
+      tool('seatmap_build').run(
+        { spec: SPEC, schemaId: 5 },
+        contextFor('http://localhost:8080', { allowWrite: true, client }),
+      ),
+    ).rejects.toThrow(/1 shapes/);
+    expect(calls).toEqual([{ method: 'GET', path: '/api/seatmap/5/' }]);
+  });
+
   it('does not create a venue when the schema is given explicitly', async () => {
     const calls: ClientCall[] = [];
     const client = stubClient(calls, {

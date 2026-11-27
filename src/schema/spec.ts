@@ -1,5 +1,6 @@
 import { UsageError } from '../cli/errors.js';
 import type { RowNumbering, SeatNumbering } from './numbering.js';
+import { PRIMITIVE_SHAPE_TYPES, SIMPLE_SHAPE_TYPES } from '../api/types.js';
 import type { SectionOutlineMode, SectionTitlePosition, SimpleShapeType } from '../api/types.js';
 
 export interface Point {
@@ -81,7 +82,7 @@ export interface ArcSectionSpec extends BaseSectionSpec {
 
 export interface GaSectionSpec extends BaseSectionSpec {
   type: 'ga';
-  shapeType: SimpleShapeType;
+  shapeType: (typeof PRIMITIVE_SHAPE_TYPES)[number];
   width: number;
   height: number;
   points?: Point[];
@@ -144,6 +145,12 @@ export const DEFAULT_STAGE_WIDTH = 600;
 export const DEFAULT_STAGE_HEIGHT = 120;
 export const DEFAULT_STAGE_TEXT = 'STAGE';
 export const DEFAULT_LABEL_SIZE = 200;
+
+// Native dimensions of the symbols in the editor's venue elements catalog.
+const venueElementSizes: Partial<Record<SimpleShapeType, { width: number; height: number }>> = {
+  EXIT: { width: 74, height: 131 },
+  STAIRS: { width: 14, height: 74 },
+};
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -343,9 +350,7 @@ function parseSection(value: unknown, index: number): SectionSpec {
     return {
       ...base,
       type: 'ga',
-      shapeType:
-        optEnum(record['shape'], `${path}.shape`, ['RECT', 'CIRCLE', 'POLYGON', 'LINE'] as const) ??
-        'RECT',
+      shapeType: optEnum(record['shape'], `${path}.shape`, PRIMITIVE_SHAPE_TYPES) ?? 'RECT',
       width: optNumber(record['width'], `${path}.width`) ?? DEFAULT_GA_SIZE,
       height: optNumber(record['height'], `${path}.height`) ?? DEFAULT_GA_SIZE,
       points:
@@ -420,18 +425,25 @@ function parseShape(value: unknown, index: number): ShapeSpec {
 
   const isStage = type === 'stage';
   const points = record['points'];
+  const shapeType =
+    optEnum(
+      record['shape'],
+      `${path}.shape`,
+      isStage ? PRIMITIVE_SHAPE_TYPES : SIMPLE_SHAPE_TYPES,
+    ) ?? 'RECT';
+  const size = venueElementSizes[shapeType];
 
   return {
     kind: 'shape',
-    shapeType:
-      optEnum(record['shape'], `${path}.shape`, ['RECT', 'CIRCLE', 'POLYGON', 'LINE'] as const) ??
-      'RECT',
+    shapeType,
     position,
     width:
       optNumber(record['width'], `${path}.width`) ??
+      size?.width ??
       (isStage ? DEFAULT_STAGE_WIDTH : DEFAULT_GA_SIZE),
     height:
       optNumber(record['height'], `${path}.height`) ??
+      size?.height ??
       (isStage ? DEFAULT_STAGE_HEIGHT : DEFAULT_GA_SIZE),
     angle: optNumber(record['angle'], `${path}.angle`),
     text: optString(record['text'], `${path}.text`) ?? (isStage ? DEFAULT_STAGE_TEXT : undefined),

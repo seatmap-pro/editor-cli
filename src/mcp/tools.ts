@@ -8,6 +8,7 @@ import type { ResolvedTarget } from '../config/profiles.js';
 import { compileSpec } from '../schema/compile.js';
 import { loadUnderlay, readSpecFile, STDIN_PATH } from '../schema/load.js';
 import { parseSpec } from '../schema/spec.js';
+import { BUILD_PLACEMENT_GUIDANCE } from '../schema/layoutGuidance.js';
 import type { BuildSpec } from '../schema/spec.js';
 import { INVALID_PARAMS, RpcError } from './protocol.js';
 
@@ -163,7 +164,8 @@ function summarizeSpec(spec: BuildSpec): Record<string, unknown> {
 const SPEC_PROPERTIES: Record<string, JsonSchemaProperty> = {
   spec: {
     type: 'object',
-    description: 'The build spec inline. Mutually exclusive with "path".',
+    description:
+      'The build spec inline. Mutually exclusive with "path". Section positions are explicit; editor snapping preferences are not spec fields.',
   },
   path: {
     type: 'string',
@@ -339,8 +341,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'seatmap_validate_spec',
     title: 'Validate and compile a spec',
-    description:
-      'Validate a build spec and compile it to a seatmap payload without contacting the editor service. Returns per-section row and seat counts. Use this to check a spec before building it.',
+    description: `Validate a build spec and compile it to a seatmap payload without contacting the editor service. Returns per-section row and seat counts. ${BUILD_PLACEMENT_GUIDANCE}`,
     inputSchema: { type: 'object', properties: SPEC_PROPERTIES },
     mutating: false,
     authOptional: true,
@@ -352,8 +353,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'seatmap_build',
     title: 'Build a schema from a spec',
-    description:
-      'Compile a build spec and push it to the editor service, creating the venue and schema when they do not exist. Requires the server to be started with --allow-write, and always refuses a production target.',
+    description: `Compile a build spec and push it to the editor service, creating the venue and schema when they do not exist. Requires the server to be started with --allow-write, and always refuses a production target. ${BUILD_PLACEMENT_GUIDANCE}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -394,10 +394,11 @@ export const TOOLS: readonly ToolDefinition[] = [
         if (!isEmpty(existing)) {
           throw new CliError(
             `Schema ${explicitSchema} already holds ${existing.sectors} sections, ` +
-              `${existing.rows} rows and ${existing.seats} seats.`,
+              `${existing.rows} rows, ${existing.seats} seats and ${existing.shapes} shapes.`,
             1,
             'The service matches rows and seats by numeric id, so a second build would ' +
-              'duplicate them instead of replacing them. Build into a new schema, or run ' +
+              'duplicate them instead of replacing them, while shapes would be replaced. ' +
+              'Build into a new schema, or run ' +
               '"seatmap build --schema <id> --replace" from a terminal.',
           );
         }

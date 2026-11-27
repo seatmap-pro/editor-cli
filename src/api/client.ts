@@ -125,7 +125,8 @@ export class ApiClient {
       body: JSON.stringify({ refreshToken }),
     });
     const text = await response.text().catch(() => '');
-    if (!response.ok) return `HTTP ${response.status} ${text.trim()}`.trim();
+    if (!response.ok && response.status !== 401)
+      return `HTTP ${response.status} ${text.trim()}`.trim();
 
     let payload: LoginResponse;
     try {
@@ -276,11 +277,16 @@ export class ApiClient {
   }
 
   async login(username: string, password: string): Promise<LoginResponse> {
-    const response = await this.request('POST', '/api/auth/login', {
-      body: { username, password },
-      anonymous: true,
-      withOrg: false,
-    });
+    const response = await this.send(
+      'POST',
+      '/api/auth/login',
+      { body: { username, password }, anonymous: true, withOrg: false },
+      false,
+    );
+    if (!response.ok && response.status !== 401) {
+      const body = await response.text().catch(() => '');
+      throw new ApiError('POST', '/api/auth/login', response.status, body);
+    }
     const payload = (await response.json()) as LoginResponse;
     if (!payload.success || !payload.token) {
       throw new AuthError(payload.error ?? 'Login failed.', 'Check the email and password.');

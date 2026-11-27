@@ -166,6 +166,21 @@ describe('compileSpec', () => {
     expect(stage?.height).toBe(120);
   });
 
+  it('builds exit and stairs symbols at their native or specified dimensions', () => {
+    const { seatmap } = compile({
+      schema: { name: 'Main' },
+      sections: [{ name: 'Stalls', rows: 1, seatsPerRow: 1 }],
+      shapes: [{ shape: 'EXIT' }, { shape: 'STAIRS' }, { shape: 'STAIRS', width: 28, height: 148 }],
+    });
+
+    expect(seatmap.shapes).toMatchObject([
+      { shapeType: 'EXIT', purpose: 'OBJECT', width: 74, height: 131 },
+      { shapeType: 'STAIRS', purpose: 'OBJECT', width: 14, height: 74 },
+      { shapeType: 'STAIRS', purpose: 'OBJECT', width: 28, height: 148 },
+    ]);
+    expect(seatmap.shapes?.every((shape) => shape.text === undefined)).toBe(true);
+  });
+
   it('orders GA shapes before standalone shapes without colliding ids', () => {
     const { seatmap } = compile({
       schema: { name: 'Main' },

@@ -13,6 +13,7 @@ import { CliError, EXIT_FAILURE, UsageError, describeError } from '../cli/errors
 import { emitJson, info, isJsonMode, output, success } from '../cli/output.js';
 import { assertMutationAllowed } from '../config/guards.js';
 import { authenticatedContext } from './context.js';
+import { referencesCommand } from './references.js';
 import type { MoveResult, Page, SchemaDTO, SeatmapDTO } from '../api/types.js';
 
 const LIST_OPTIONS = {
@@ -389,10 +390,12 @@ export async function schemasCommand(argv: readonly string[]): Promise<void> {
       return transferSchemas(argv);
     case 'move':
       return moveSchema(argv);
+    case 'references':
+      return referencesCommand(argv.slice(1));
     default:
       throw new UsageError(
         `Unknown subcommand "seatmap schemas ${sub}"`,
-        'Available: list, show, create, rename, delete, export, export-smp, import, transfer, move',
+        'Available: list, show, create, rename, delete, export, export-smp, import, transfer, move, references',
       );
   }
 }

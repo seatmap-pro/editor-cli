@@ -1,5 +1,6 @@
 import { CliError, describeError } from '../cli/errors.js';
 import { packageVersion } from '../cli/version.js';
+import { SECTION_LAYOUT_GUIDANCE } from '../schema/layoutGuidance.js';
 import {
   INVALID_PARAMS,
   METHOD_NOT_FOUND,
@@ -20,8 +21,10 @@ export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
 const INSTRUCTIONS = `Tools for a Seatmap.pro editor instance.
 
 Reads go through the same REST API the editor UI uses, so they see exactly what the
-signed-in user sees. seatmap_validate_spec compiles a build spec offline and is the
-cheapest way to check a layout before writing it.
+signed-in user sees. seatmap_validate_spec compiles a build spec offline to check
+its structure and seat counts before writing it.
+
+${SECTION_LAYOUT_GUIDANCE}
 
 Writes are disabled unless the server was started with --allow-write, and a build
 against a production host is refused outright.`;

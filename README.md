@@ -59,7 +59,7 @@ Standing Pit  ga    -     -
 Total: 3 sections (1 GA), 18 rows, 468 seats
 ```
 
-Without `--schema`, a new schema is created (and a new venue too, if the spec carries a `venue` block and no venue of that name exists). With `--schema`, the compiled sections are added to that schema; add `--replace` to remove its existing sections and seats first.
+Without `--schema`, a new schema is created (and a new venue too, if the spec carries a `venue` block and no venue of that name exists). With `--schema`, the compiled sections are added to that schema; add `--replace` to remove its existing sections and seats first, and its underlay too when the spec has none.
 
 ### Bundled examples
 
@@ -99,6 +99,14 @@ A spec is a JSON file (`.json`), a JS module exporting the object as `default` (
 | `rowLabel` / `seatLabel` | `Row` / `Seat` | The noun stored on each row                  |
 | `numbering`              | `1..n`         | Row and seat numbering, see below            |
 
+### Section placement and aisles
+
+Set each section's `position` explicitly. CLI builds, dry runs and MCP spec validation compile those positions; they do not snap sections or check the rendered aisle clearance.
+
+In the editor, **Section snapping** in the **Schema / Seat Map** panel controls mouse-drag snapping for straight, curved and path-based transformation (PBT) sections. The default gap is **36 map pixels**, measured between rendered outline boundaries. Automatic outlines account for row numbers, section titles and outline padding, so seat centres or bounding boxes alone do not determine the aisle. This gap is separate from the grid's **default seat-centre spacing of 28 pixels**.
+
+The gap is configurable; `0` lets outlines touch. Compatible sides can snap together, including corners and opposing neighbours, while a selected group moves with one shared correction. Hold **Alt** while dragging to bypass snapping. The toggle and gap are browser preferences, not fields in a build spec or saved schema. Inspect the rendered outlines in the editor when finalizing exact aisles.
+
 ### `grid` sections
 
 | Field         | Default          | Meaning                               |
@@ -124,6 +132,8 @@ The default spacing of 28 and the 19-unit inset from the section origin mirror `
 
 The section origin is the focal point (think stage centre); rows curve below it and each successive row sits further away. Seats are spread at equal angles across the sweep, so outer rows are physically wider apart than inner ones.
 
+An `arc` spec generates explicit seat coordinates and angles. It does not create an editor PBT transformation.
+
 ### `ga` sections
 
 | Field                | Default | Meaning                               |
@@ -143,6 +153,8 @@ A stage is not a section — it holds no seats and is not a sector — so it goe
 "shapes": [
   { "type": "stage", "position": { "x": 0, "y": -280 }, "width": 620, "height": 120 },
   { "type": "shape", "shape": "CIRCLE", "position": { "x": 700, "y": 0 }, "text": "Bar" },
+  { "type": "shape", "shape": "EXIT", "position": { "x": 800, "y": 100 } },
+  { "type": "shape", "shape": "STAIRS", "position": { "x": 900, "y": 100 } },
   { "type": "label", "position": { "x": 0, "y": 500 }, "text": "Main entrance" }
 ]
 ```
@@ -152,6 +164,8 @@ A stage is not a section — it holds no seats and is not a sector — so it goe
 | `stage` | Shape with `purpose: OBJECT` | `RECT`, 620x120, text `STAGE` |
 | `shape` | Shape with `purpose: OBJECT` | `RECT`, 250x250, no text      |
 | `label` | Label shape                  | 200x200; `text` is required   |
+
+`EXIT` defaults to 74 × 131 and `STAIRS` to 14 × 74. Set `width` and `height` to resize them.
 
 `stage` is just `shape` with stage-shaped defaults. These carry no `groupOfSeatsGuid`, which is what separates them from the shape backing a GA section, and they are included in the computed view box.
 
@@ -227,6 +241,31 @@ seatmap whoami
 
 `--json` switches every command to machine-readable output for scripting.
 
+## Schema reference files
+
+Attach drawings and documents to a saved schema, then open **References** in the
+editor to view them with local pan and zoom:
+
+```bash
+seatmap schemas references upload 108 floorplan.svg seating.png photo.jpeg plan.pdf
+seatmap schemas references list 108 --json
+seatmap schemas references download 108 11111111-1111-4111-8111-111111111111 --out downloaded-plan.pdf
+seatmap schemas references delete 108 11111111-1111-4111-8111-111111111111 --yes
+```
+
+Use an ID returned by `list` in place of the example UUID for download and deletion.
+
+SVG, PNG, JPG/JPEG, and PDF files are accepted, up to 20 MB each. Upload accepts
+multiple paths and reports each result; any failed upload makes the command exit
+with a nonzero status. Files are saved automatically and remain separate from the
+schema artwork. Downloads use the authenticated editor API and require a new
+output path; existing files are never overwritten. `--org`, `--profile`, and
+`--json` work with these commands. Uploads and deletions honor the production
+guard, and deletion requires confirmation or `--yes`.
+
+These commands require an editor service that supports schema references with
+S3 storage configured.
+
 ## Administering organizations
 
 These commands need an administrator session, and the required role differs per command.
@@ -234,7 +273,10 @@ These commands need an administrator session, and the required role differs per 
 `orgs publish-venues`, `orgs move-tenant` and the `move` subcommands need `ROLE_GLOBAL_ADMIN`;
 `orgs regenerate-images` and `orgs image-jobs` accept either, and list only the organizations
 the caller can see; `orgs members` and `orgs add-user` need rights to manage the target
-organization. `ROLE_SUPER_ADMIN` and `ROLE_GLOBAL_ADMIN` do not imply one another. `--org <id>` makes any other
+organization. `orgs add-user` also needs rights to manage one of the organizations the user
+already belongs to, unless the caller holds `ROLE_GLOBAL_ADMIN`; otherwise the editor reports
+that the user was not found. Its `--role` takes `ROLE_ADMIN` (the default) or `ROLE_USER`, and
+the editor rejects any other value. `ROLE_SUPER_ADMIN` and `ROLE_GLOBAL_ADMIN` do not imply one another. `--org <id>` makes any other
 command act on behalf of that organization, which is how an administrator reaches another
 org's venues.
 
@@ -248,10 +290,16 @@ seatmap orgs inventory 12 --out inventory.json --viewbox
 seatmap orgs regenerate-images 12
 ```
 
-`orgs create` reuses an existing account when the email already belongs to one, so it
-adds an admin rather than creating a second login for the same person. The caller is
-added as an admin too. `orgs inventory` walks every venue and schema of an organization
-into one JSON file. With `--viewbox` it also records the bounding box of the seats and the
+`orgs create` reuses an existing account when the email already belongs to one the caller
+can manage: the caller's own account, an account in an organization the caller manages, or
+any account when the caller holds `ROLE_GLOBAL_ADMIN`. It then adds that account as an admin
+rather than creating a second login for the same person, and the account keeps its own
+password: a `--password` value or a generated one is not applied. The command then says that
+the account already existed and prints no password, and with `--json` the output carries
+`"existingAccount": true` and no `password` field. For any other existing
+account the editor answers that an account with this email already exists and creates no
+organization. The caller is added as an admin too. `orgs inventory` walks every venue and
+schema of an organization into one JSON file. With `--viewbox` it also records the bounding box of the seats and the
 bounding box of the background, which is how you spot a schema whose background image sits
 off the map.
 
@@ -345,7 +393,7 @@ The server resolves its target and credentials from the profile at startup, exac
 - **Write without being asked.** `seatmap_build` is absent from `tools/list` and refused by `tools/call` unless the server was started with `--allow-write`.
 - **Touch production.** A build against a production host is refused outright; there is no protocol equivalent of `--force`.
 - **Overwrite a seatmap.** Building into a schema that already holds one is refused. The service matches rows and seats by numeric id, so a second build would duplicate them rather than replace them, and duplicate rows cannot be deleted afterwards. Build into a new schema, or use `seatmap build --schema <id> --replace` from a terminal where a human confirms it.
-- **Read outside its working directory.** Spec and underlay paths are resolved against the directory the server was started in, and anything escaping it is refused.
+- **Read outside its working directory.** Spec and underlay paths are resolved against the directory the server was started in. Their resolved filesystem locations must stay inside that directory, including when a path uses symbolic links.
 - **Run a JavaScript spec.** `seatmap build` accepts a module spec; the MCP path takes JSON only, because here the client chooses the path rather than the operator.
 
 Every tool except `seatmap_session`, `seatmap_validate_spec` and a dry-run build needs a stored session, and says so plainly rather than passing an unauthenticated request to the API.
@@ -370,7 +418,7 @@ Deleting and replacing prompt for confirmation; `--yes` skips the prompt for aut
 
 Any host under `seatmap.pro` counts as production, and mutations against it are refused unless `--force` is also passed. Add more hosts through `SEATMAP_CLI_PRODUCTION_HOSTS` (comma-separated, `*.example.com` allowed) or a `productionHosts` array in the config file — do that for any self-hosted customer production instance you connect to.
 
-`--force-delete` maps to the service's `forceDelete` flag, which permits removing seats that have already been sold. It requires typing the phrase `force-delete` to confirm.
+`--force-delete` maps to the service's `forceDelete` flag, which permits removing seats that have already been sold. It requires typing the phrase `force-delete` to confirm. It does not override your organization's deletion settings: while deleting sold seats is prohibited they are still refused, and while deleting sections is prohibited, a push that would remove existing sections or shapes, `--replace` included, is refused.
 
 ## Environment variables
 

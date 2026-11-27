@@ -12,6 +12,7 @@ export interface SeatmapSize {
   sectors: number;
   rows: number;
   seats: number;
+  shapes: number;
 }
 
 export async function resolveVenue(
@@ -65,9 +66,10 @@ export async function seatmapSize(client: ApiClient, schemaId: number): Promise<
     sectors: (current.sectors ?? []).length,
     rows: (current.rows ?? []).length,
     seats: (current.seats ?? []).length,
+    shapes: (current.shapes ?? []).length,
   };
 }
 
 export function isEmpty(size: SeatmapSize): boolean {
-  return size.sectors === 0 && size.rows === 0 && size.seats === 0;
+  return size.sectors === 0 && size.rows === 0 && size.seats === 0 && size.shapes === 0;
 }

@@ -161,11 +161,18 @@ async function createOrg(argv: readonly string[]): Promise<void> {
     { withOrg: false },
   );
 
+  const existingAccount = result.existingAccount === true;
+
   if (isJsonMode()) {
-    emitJson(chosenPassword === undefined ? { ...result, password } : result);
+    emitJson(chosenPassword === undefined && !existingAccount ? { ...result, password } : result);
     return;
   }
   success(`Created organization ${result.id} "${result.name}" with admin ${email}`);
+  if (existingAccount) {
+    info(`The account ${email} already existed and is now an administrator of this organization.`);
+    info('It keeps its own password; the password sent with this command was not used.');
+    return;
+  }
   if (chosenPassword === undefined) {
     info(`Generated password for ${email}: ${password}`);
     info('It is shown once and is not stored anywhere; record it now.');
