@@ -266,6 +266,133 @@ guard, and deletion requires confirmation or `--yes`.
 These commands require an editor service that supports schema references with
 S3 storage configured.
 
+## Binding underlay shapes to sections
+
+An imported underlay often draws each section as a shape of its own. Binding a
+shape to a section makes it that section's outline: the renderer highlights it on
+hover, and a click on it selects the section. The editor's Binding tool binds one
+shape at a time; `schemas bind` binds a whole list and saves once.
+
+```bash
+seatmap schemas map 108 --out bindings.json
+seatmap schemas bind 108 bindings.json --dry-run
+seatmap schemas bind 108 bindings.json
+```
+
+### Matching shapes to sections
+
+`schemas map` reads the underlay and matches its shapes to the schema's sections.
+It changes nothing on the server. A shape matches a section on two counts:
+
+- a label inside the shape reads as the section's name. A label is a `<text>`
+  whose estimated centre or anchor falls inside the shape, or the shape's own
+  `data-name`, `inkscape:label`, `aria-label` or `<title>`;
+- the section's seats all lie inside the shape, and no other section's seats do.
+
+Names match exactly first. Failing that, they match when they differ only in
+case, spacing, or Cyrillic letters that look like Latin ones (`С` and `C`), and
+the row says so. Each shape gets a status:
+
+| Status       | Meaning                                                                   |
+| ------------ | ------------------------------------------------------------------------- |
+| `ok`         | The label names the section and the seats agree                           |
+| `name-only`  | The label names a section that has no seats                               |
+| `seats-only` | No label names a section, but the shape holds exactly one section's seats |
+| `check`      | The label and the seats disagree, or two shapes claim a section equally   |
+| `none`       | No section: a shape around several sections, a decoration, a walkway      |
+
+When several shapes match the same section, the better status wins (`ok` before
+`name-only` and `seats-only`), and between equal statuses the shape whose group
+holds more matches wins, so a copy of a stand in a decorative layer gives way to
+the stand in the layer of sections. When both are equal, every claimant becomes
+`check`. `--out` writes the `ok` rows as a bindings file for
+`schemas bind`; `--loose` adds the `name-only` and `seats-only` rows. `--json`
+prints every row with its seat counts.
+
+Read the `check` rows and the list of sections without a shape before you bind.
+Binding a few stands first and looking at them in the editor and the booking
+widget costs little. The label's centre is estimated from its font size and text
+length, and a font size set by a CSS class is not read, so a long label that
+overhangs a narrow shape can miss it. Circles, ellipses and `<use>` references
+cannot be bound and are not listed.
+
+### The bindings file
+
+`bindings.json` maps the `id` of each shape in the underlay to a section, by name
+or by guid:
+
+```json
+{
+  "area-1": "North stand",
+  "area-2": "Box 4",
+  "area-3": "11111111-1111-4111-8111-111111111111"
+}
+```
+
+A list of `{ "element": "area-1", "section": "North stand" }` objects works too.
+A name must belong to exactly one section; give the guid when two sections share
+a name. A section takes one shape, so binding a section that is already bound
+moves it to the new shape. Only `path`, `rect`, `polygon` and `polyline` elements
+can be bound, and each id must occur once in the underlay.
+
+The command changes the underlay and nothing else: sections, rows, seats, shapes
+and the saved view stay as they are. It makes the same changes as the Binding tool
+followed by a save in the editor. It sets `data-section-id` on each shape, removes
+`pointer-events="none"` from the shape and the groups around it so the outline
+can be hovered, and rebuilds the outline layer that the renderer reads.
+
+The command prints the plan per shape (`bind`, `rebind`, `keep`, or `unbind` for
+a shape whose section moves to another one), then asks for confirmation; `--yes`
+skips the question. Before it saves, it writes the schema as it was to a backup
+file (`--backup <file>` names it), and after the save it reads the schema back and
+checks every binding. `--out <file>` writes the request body to a file, and with
+`--dry-run` nothing is sent. When the save goes unanswered, the command exits with
+code 5 and names the backup: read the schema back before you run it again. To
+undo a bind:
+
+```bash
+seatmap schemas bind 108 --restore schema-108-2026-01-01T00-00-00-000Z.json
+```
+
+`--restore` puts back the underlay from a backup of the same schema and refuses a
+backup whose sections differ from the schema's. When the schema's view box has
+changed since the backup, the restored underlay takes the current one, as an
+editor save would. It writes a backup of its own first.
+
+Keep the schema closed in the editor while a command runs: the command saves what
+it read before it asked for confirmation, so a save made in the editor in between
+is overwritten. Reload any editor tab that is open on the schema before you edit
+it there. A save from a tab opened before the bind writes the old underlay back.
+
+### Section labels
+
+The booking renderer draws its own name label on a GA section, and it does so for
+a GA section bound to an underlay shape too. When the underlay already prints the
+name, the name shows twice. `schemas labels` hides or shows that label for a list
+of sections, or for every GA section with `--ga`. It writes the same setting as
+the label checkbox in the editor's section panel:
+
+```bash
+seatmap schemas labels 108 --ga --hide --dry-run
+seatmap schemas labels 108 --ga --hide
+seatmap schemas labels 108 sections.json --show
+```
+
+`sections.json` is a JSON array of section names or guids:
+
+```json
+["Box 4", "11111111-1111-4111-8111-111111111111"]
+```
+
+The command changes the label setting of the listed sections and nothing else. It
+keeps the section's other label style settings and sends only the sections whose
+setting changes. The underlay, rows and seats stay as they are. As with
+`schemas bind`, it asks for confirmation (`--yes` skips it), writes a backup
+before it saves (`--backup <file>` names it), and reads the schema back to check
+that only the listed label settings changed. `--out <file>` writes the request
+body. To undo, run the same command with `--show` in place of `--hide`, or the
+other way round.
+
 ## Administering organizations
 
 These commands need an administrator session, and the required role differs per command.

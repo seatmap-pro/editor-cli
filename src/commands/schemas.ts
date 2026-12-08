@@ -12,6 +12,9 @@ import { confirm } from '../cli/confirm.js';
 import { CliError, EXIT_FAILURE, UsageError, describeError } from '../cli/errors.js';
 import { emitJson, info, isJsonMode, output, success } from '../cli/output.js';
 import { assertMutationAllowed } from '../config/guards.js';
+import { bindCommand } from './bind.js';
+import { labelsCommand } from './labels.js';
+import { mapCommand } from './map.js';
 import { authenticatedContext } from './context.js';
 import { referencesCommand } from './references.js';
 import type { MoveResult, Page, SchemaDTO, SeatmapDTO } from '../api/types.js';
@@ -392,10 +395,16 @@ export async function schemasCommand(argv: readonly string[]): Promise<void> {
       return moveSchema(argv);
     case 'references':
       return referencesCommand(argv.slice(1));
+    case 'bind':
+      return bindCommand(argv);
+    case 'map':
+      return mapCommand(argv);
+    case 'labels':
+      return labelsCommand(argv);
     default:
       throw new UsageError(
         `Unknown subcommand "seatmap schemas ${sub}"`,
-        'Available: list, show, create, rename, delete, export, export-smp, import, transfer, move, references',
+        'Available: list, show, create, rename, delete, export, export-smp, import, transfer, move, references, map, bind, labels',
       );
   }
 }

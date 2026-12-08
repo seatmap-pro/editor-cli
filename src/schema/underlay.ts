@@ -4,9 +4,9 @@ import type { VectorBackgroundDTO, ViewBox } from '../api/types.js';
 
 export const UNDERLAY_REFERENCE_WIDTH = 1920;
 
-const UNDERLAY_GROUP_ID = 'sm-background';
-const ROW_LABELS_GROUP_ID = 'sm-row-labels';
-const SVG_NS = 'http://www.w3.org/2000/svg';
+export const UNDERLAY_GROUP_ID = 'sm-background';
+export const ROW_LABELS_GROUP_ID = 'sm-row-labels';
+export const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const STRUCTURAL_ATTRIBUTES = new Set([
   'xmlns',
@@ -21,6 +21,9 @@ const STRUCTURAL_ATTRIBUTES = new Set([
   'contentscripttype',
   'contentstyletype',
 ]);
+
+export const isStructuralAttribute = (name: string): boolean =>
+  STRUCTURAL_ATTRIBUTES.has(name.toLowerCase());
 
 type Attribute = readonly [name: string, value: string];
 

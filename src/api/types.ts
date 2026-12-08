@@ -142,8 +142,15 @@ export interface TransformationDTO {
   params: string;
 }
 
+export interface SectionPhotoDTO {
+  url: string;
+  thumbUrl?: string | null;
+  caption?: string | null;
+}
+
 export interface SectorDTO {
   id?: number;
+  levelId?: number | null;
   guid: string;
   name: string;
   ga: boolean;
@@ -169,6 +176,7 @@ export interface SectorDTO {
   labelAnchorY?: number;
   labelStyle?: string;
   outlineStyle?: string;
+  photos?: SectionPhotoDTO[];
   priceId?: number;
   zoneId?: number;
   toRemove?: boolean;
@@ -271,7 +279,7 @@ export interface VectorBackgroundDTO {
   height: number;
   scale: number;
   svg?: string;
-  outlineSvg?: string;
+  outlineSvg?: string | null;
 }
 
 export interface SeatmapDTO {
@@ -284,4 +292,6 @@ export interface SeatmapDTO {
   clientViewBox?: ClientViewBox;
   autoOutlineDropShadows?: boolean;
   rowLabelStyle?: string;
+  venueShape?: unknown;
+  guideBindingVersion?: number;
 }

@@ -47,6 +47,10 @@ Commands
   schemas references upload <schemaId> <file...>   Upload SVG, PNG, JPEG, or PDF
   schemas references download <schemaId> <referenceId> --out <file>
   schemas references delete <schemaId> <referenceId>
+  schemas map <id> [--out <bindings.json>] [--loose]   Match underlay shapes to sections
+  schemas bind <id> <bindings.json> [--dry-run] [--backup <file>] [--out <payload.json>]   Bind underlay shapes to sections
+  schemas bind <id> --restore <backup.json> [--dry-run] [--backup <file>]   Put back the underlay from a backup
+  schemas labels <id> (<sections.json> | --ga) (--hide | --show) [--dry-run] [--backup <file>] [--out <payload.json>]   Hide or show section labels
 
   events list                 List events
   events show <id>            Show one event
