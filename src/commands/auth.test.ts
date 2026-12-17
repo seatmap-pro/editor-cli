@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigFile, Profile } from '../config/profiles.js';
-import { loginCommand, logoutCommand } from './auth.js';
+import { loginCommand, logoutCommand, whoamiCommand } from './auth.js';
 
 const STAGING = 'https://editor.staging.example.com';
 const LIVE = 'https://editor.live.example.com';
@@ -54,17 +54,18 @@ beforeEach(() => {
   vi.spyOn(process.stderr, 'write').mockImplementation(capture);
   vi.stubGlobal(
     'fetch',
-    vi.fn(
-      async () =>
-        new Response(
-          JSON.stringify({
-            success: true,
-            token: 'access',
-            refreshToken: 'refresh',
-            user: { id: 1, email: 'user@example.com' },
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        ),
+    vi.fn(async (url: string) =>
+      url.endsWith('/api/auth/tokens')
+        ? new Response('', { status: 404 })
+        : new Response(
+            JSON.stringify({
+              success: true,
+              token: 'access',
+              refreshToken: 'refresh',
+              user: { id: 1, email: 'user@example.com' },
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          ),
     ),
   );
 });
@@ -129,6 +130,16 @@ describe('logout', () => {
     expect(store().profiles).toEqual({});
   });
 
+  it('removes the profile of an ordinary session that could not be ended', async () => {
+    seed({ current: 'staging', profiles: { staging: SIGNED_IN } });
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')));
+
+    await logoutCommand([]);
+
+    expect(store().profiles).toEqual({});
+    expect(printed.join('')).toBe('ok Removed profile "staging"\n');
+  });
+
   it('sends nothing for a profile that is not stored', async () => {
     const sent = recordRequests();
 
@@ -136,6 +147,54 @@ describe('logout', () => {
 
     expect(sent).toEqual([]);
     expect(printed.join('')).toContain('No stored profile named "missing"');
+  });
+});
+
+describe('whoami', () => {
+  function refreshTokenUntil(expiresAt: string): string {
+    const encode = (value: object): string =>
+      Buffer.from(JSON.stringify(value)).toString('base64url');
+    return `${encode({ alg: 'HS256' })}.${encode({ exp: Date.parse(expiresAt) / 1000 })}.signature`;
+  }
+
+  it('says until when an ordinary session lasts', async () => {
+    const refreshToken = refreshTokenUntil('2030-01-02T03:04:05Z');
+    seed({ current: 'staging', profiles: { staging: { ...SIGNED_IN, refreshToken } } });
+
+    await whoamiCommand([]);
+
+    expect(printed.join('')).toContain('Signed in   until 2030-01-02 03:04 UTC, extended by use');
+  });
+
+  it('gives the same in JSON mode', async () => {
+    const refreshToken = refreshTokenUntil('2030-01-02T03:04:05Z');
+    seed({ current: 'staging', profiles: { staging: { ...SIGNED_IN, refreshToken } } });
+
+    await whoamiCommand(['--json']);
+
+    expect(JSON.parse(printed.join(''))).toMatchObject({
+      profile: 'staging',
+      sessionExpiresAt: '2030-01-02T03:04:05.000Z',
+      personalToken: null,
+    });
+  });
+
+  it('does not guess when the end of the session cannot be read', async () => {
+    seed({ current: 'staging', profiles: { staging: SIGNED_IN } });
+
+    await whoamiCommand([]);
+
+    expect(printed.join('')).not.toContain('Signed in');
+  });
+
+  it('names a token that comes from the environment', async () => {
+    seed({ current: 'staging', profiles: { staging: SIGNED_IN } });
+    process.env.SEATMAP_TOKEN = 'from-environment';
+
+    await whoamiCommand([]);
+
+    expect(printed.join('')).toContain('Signed in   with the token in SEATMAP_TOKEN');
+    expect(printed.join('')).not.toContain('from-environment');
   });
 });
 

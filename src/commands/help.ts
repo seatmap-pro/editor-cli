@@ -5,9 +5,11 @@ const USAGE = `seatmap <command> [subcommand] [options]
 
 Commands
   login                       Authenticate and store a profile
-  logout                      Invalidate the session and drop the profile
-  whoami                      Show the active profile and user
+  logout                      End the sign-in and drop the profile
+  whoami                      Show the active profile, user and sign-in
   profiles [list|use <name>]  Inspect or switch stored profiles
+  tokens [list]               List the personal access tokens of the account
+  tokens revoke <id...>       Revoke personal access tokens
 
   orgs list                   List organizations (needs ROLE_SUPER_ADMIN)
   orgs show <id>              Show one organization
@@ -61,6 +63,13 @@ Commands
                               Serve the Model Context Protocol over stdio
   mcp bundle [--out <file>]   Write a connector bundle (.mcpb) for Claude Desktop
 
+Login options
+  --email <email>             Account to sign in to (default: ask)
+  --token-days <n>            Days the personal access token stays valid
+                              (default: the longest the instance allows)
+  --no-token                  Store an ordinary session instead of creating a
+                              personal access token
+
 Build options
   --venue <id>                Target an existing venue instead of the spec venue
   --schema <id>               Push into an existing schema instead of creating one
@@ -73,8 +82,8 @@ Build options
 MCP options
   --profile <name>            Repeat it, or separate names with commas, to serve
                               several stored profiles from one server
-  --keep-alive                Renew the stored sessions in the background while
-                              the server runs
+  --keep-alive                Renew ordinary sessions in the background while the
+                              server runs; a personal access token needs none
   --allow-write               Expose the build tool; read-only without it
   --root <dir>                Directory that spec and underlay files are read from
                               (default: the working directory)
@@ -90,7 +99,8 @@ Global options
   --org <id>                  Act on behalf of an organization id
   --json                      Machine-readable output
   -y, --yes                   Skip interactive confirmations
-  --force                     Permit mutations against a production host
+  --force                     Permit mutations against a production host; let
+                              logout drop a profile whose token was not revoked
   -v, --verbose               Log each HTTP request to stderr
   -h, --help                  Show this help
   -V, --version               Print the installed version

@@ -32,6 +32,14 @@ export interface LoginResponse {
   error?: string;
 }
 
+export interface PersonalTokenDTO {
+  id: number;
+  name: string;
+  createdAt: string;
+  expiresAt: string;
+  lastUsedAt?: string | null;
+}
+
 export interface VenueDTO {
   id: number;
   name: string;

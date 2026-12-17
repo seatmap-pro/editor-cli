@@ -22,6 +22,7 @@ function signedInClient(paths: string[] = []): ApiClient {
     requireAuth: () => undefined,
     hasSession: () => true,
     sessionExpiresAt: () => undefined,
+    personalToken: () => undefined,
     getJson: async (path: string) => {
       paths.push(path);
       return { content: [] };

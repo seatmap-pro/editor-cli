@@ -78,6 +78,39 @@ describe('storedSlot', () => {
     expect(session?.client.sessionRefreshToken).toBe('admin-refresh');
   });
 
+  describe('with a personal access token', () => {
+    const baseUrl = 'https://editor.example.test';
+    const personalToken = {
+      id: 12,
+      name: 'laptop',
+      expiresAt: '2030-04-01T12:00:00Z',
+      secret: 'personal-secret',
+    };
+    const withToken = { baseUrl, token: 'token-access', refreshToken: 'personal-secret' };
+
+    it('moves to it as soon as it is stored', () => {
+      saveProfile('stage', { baseUrl, token: 'access', refreshToken: 'ordinary' });
+      const slot = storedSlot('stage');
+      expect(slot.session()?.client.personalToken()).toBeUndefined();
+
+      saveProfile('stage', { ...withToken, personalToken });
+
+      const session = slot.session();
+      expect(session?.client.sessionRefreshToken).toBe('personal-secret');
+      expect(session?.client.personalToken()?.id).toBe(12);
+    });
+
+    it('keeps its client while the token stays the same', () => {
+      saveProfile('stage', { ...withToken, personalToken });
+      const slot = storedSlot('stage');
+      const first = slot.session();
+
+      saveProfile('stage', { ...withToken, refreshToken: 'ordinary', personalToken });
+
+      expect(slot.session()).toBe(first);
+    });
+  });
+
   describe('after its client renewed the session', () => {
     const baseUrl = 'https://editor.example.test';
     const signedIn = { baseUrl, token: 'old-access', refreshToken: 'old-refresh' };

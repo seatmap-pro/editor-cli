@@ -9,6 +9,14 @@ export function signInCommand(profile: string, baseUrl: string | undefined): str
   return `seatmap login --profile ${shellWord(profile)} --url ${url}`;
 }
 
+export function signOutCommand(profile: string): string {
+  return `seatmap logout --profile ${shellWord(profile)}`;
+}
+
+export function listTokensCommand(profile: string): string {
+  return `seatmap tokens --profile ${shellWord(profile)}`;
+}
+
 export function overrideHint(target: ResolvedTarget): string | undefined {
   switch (target.override) {
     case undefined:

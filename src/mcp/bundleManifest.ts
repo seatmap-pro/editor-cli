@@ -66,7 +66,7 @@ export function bundleManifest(version: string): Record<string, unknown> {
         type: 'boolean',
         title: 'Stay signed in',
         description:
-          'Renew the stored sessions in the background while Claude is open, so they do not expire between uses.',
+          'Renew ordinary sessions in the background while Claude is open, so they do not expire between uses. A profile that holds a personal access token stays signed in without it.',
         default: true,
       },
       allow_write: {

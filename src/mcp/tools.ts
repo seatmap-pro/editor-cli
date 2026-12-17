@@ -1,7 +1,9 @@
 import { isAbsolute, resolve as resolvePath } from 'node:path';
 import { isEmpty, resolveSchema, resolveVenue, seatmapSize } from '../api/resolve.js';
 import type { EventDTO, Page, SchemaDTO, SeatmapDTO, VenueDTO } from '../api/types.js';
+import { utcMinute } from '../cli/time.js';
 import { assertMutationAllowed, isProductionTarget } from '../config/guards.js';
+import type { ResolvedTarget } from '../config/profiles.js';
 import { overrideHint, signInCommand } from '../config/signIn.js';
 import { AuthError, CliError, RefusedError, describeError } from '../cli/errors.js';
 import { compileSpec } from '../schema/compile.js';
@@ -22,6 +24,8 @@ import {
   present,
   requireId,
 } from './toolArgs.js';
+
+const EXPIRES_SOON_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface McpContext {
   slots: readonly ProfileSlot[];
@@ -113,6 +117,34 @@ function fileRoot(context: McpContext, what: string): string {
   return context.root;
 }
 
+function signInKind(target: ResolvedTarget, withPersonalToken: boolean): string {
+  if (target.override === 'token') return 'SEATMAP_TOKEN';
+  return withPersonalToken ? 'personal access token' : 'session';
+}
+
+function signInDetails(
+  { client, target }: McpSession,
+  context: McpContext,
+): Record<string, unknown> {
+  const expiresAt = client.sessionExpiresAt();
+  const withPersonalToken = client.personalToken() !== undefined;
+  const details = {
+    signedInWith: signInKind(target, withPersonalToken),
+    sessionExpiresAt: expiresAt === undefined ? null : new Date(expiresAt).toISOString(),
+    keptAlive:
+      context.keepAlive && !withPersonalToken && client.freshestRefreshToken() !== undefined,
+  };
+
+  const expiresSoon = expiresAt !== undefined && expiresAt - Date.now() <= EXPIRES_SOON_MS;
+  if (!withPersonalToken || !expiresSoon) return details;
+  return {
+    ...details,
+    notice:
+      `This sign-in ends at ${utcMinute(expiresAt)}. The user can start a new one in a terminal with: ` +
+      signInCommand(target.profileName, target.baseUrl),
+  };
+}
+
 async function describeSession(
   slot: ProfileSlot,
   context: McpContext,
@@ -146,13 +178,7 @@ async function describeSession(
 
   try {
     const response = await client.currentUser();
-    const expiresAt = client.sessionExpiresAt();
-    return {
-      ...report,
-      user: response.user ?? null,
-      sessionExpiresAt: expiresAt === undefined ? null : new Date(expiresAt).toISOString(),
-      keptAlive: context.keepAlive && client.freshestRefreshToken() !== undefined,
-    };
+    return { ...report, user: response.user ?? null, ...signInDetails(session, context) };
   } catch (error) {
     const failed = { ...report, user: null, problem: describeError(error) };
     return error instanceof AuthError ? { ...failed, authenticated: false, signIn } : failed;
@@ -218,7 +244,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'seatmap_session',
     title: 'Describe the session',
     description:
-      'Report each editor instance this server talks to: the stored profile behind it, whether it counts as production, whether it is signed in and until when, and whether write tools are enabled. A profile that is not signed in comes with the command that signs it in.',
+      'Report each editor instance this server talks to: the stored profile behind it, whether it counts as production, whether it is signed in, with what and until when, and whether write tools are enabled. A profile that is not signed in comes with the command that signs it in.',
     inputSchema: { type: 'object', properties: {} },
     mutating: false,
     profile: 'optional',

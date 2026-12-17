@@ -8,15 +8,22 @@ import {
 } from '../cli/errors.js';
 import { detail } from '../cli/output.js';
 import { getProfile, normalizeBaseUrl, updateProfile } from '../config/profiles.js';
-import type { Profile } from '../config/profiles.js';
+import type { PersonalTokenDetails, Profile, StoredPersonalToken } from '../config/profiles.js';
+import { failureReason, jsonObject, refusedRedirect, textField, withoutSecrets } from './answer.js';
+import {
+  PERSONAL_TOKENS_PATH,
+  heldPersonalToken,
+  readIssuedToken,
+  refreshTokenExpiry,
+} from './personalToken.js';
 import { readRenewal } from './renewal.js';
 import type { FailedRenewal, RenewalAnswer, RenewedSession } from './renewal.js';
-import { tokenWindow } from './tokenWindow.js';
-import type { LoginResponse } from './types.js';
+import type { LoginResponse, PersonalTokenDTO } from './types.js';
 import { withNamedUserFields } from './user.js';
 
 const SESSION_TIMEOUT_MS = 15_000;
 const SENDABLE_TOKEN = /^[\x21-\x7e]+$/;
+const REDIRECT_HINT = 'If that is the address of your editor, sign in to it with --url.';
 
 function describeFetchFailure(error: unknown, timeoutMs?: number): string {
   if (!(error instanceof Error)) return String(error);
@@ -77,6 +84,7 @@ export interface RequestOptions {
   accept?: string;
   longRunning?: boolean;
   timeoutMs?: number;
+  refuseRedirect?: boolean;
 }
 
 const LONG_RUNNING_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
@@ -100,7 +108,7 @@ export class ApiClient {
 
   private token: string | undefined;
   private refreshToken: string | undefined;
-  private refreshFailure: string | undefined;
+  private refreshFailure: FailedRenewal | undefined;
   private refreshing: Promise<RefreshResult> | undefined;
   private readonly profileName: string | undefined;
   private readonly persistTokens: boolean;
@@ -144,10 +152,11 @@ export class ApiClient {
   }
 
   private refreshCandidates(): string[] {
-    const known = [this.refreshToken, this.storedSession()?.refreshToken].filter(
+    const stored = this.storedSession();
+    const known = [this.refreshToken, stored?.refreshToken].filter(
       (token): token is string => typeof token === 'string' && token.length > 0,
     );
-    const expiry = (token: string): number => tokenWindow(token)?.expiresAt ?? 0;
+    const expiry = (token: string): number => refreshTokenExpiry(token, stored) ?? 0;
     return [...new Set(known)].sort((first, second) => expiry(second) - expiry(first));
   }
 
@@ -156,7 +165,14 @@ export class ApiClient {
   }
 
   sessionExpiresAt(): number | undefined {
-    return tokenWindow(this.refreshToken)?.expiresAt;
+    const refreshToken = this.freshestRefreshToken();
+    return refreshToken === undefined
+      ? undefined
+      : refreshTokenExpiry(refreshToken, this.storedSession());
+  }
+
+  personalToken(): PersonalTokenDetails | undefined {
+    return heldPersonalToken(this.freshestRefreshToken(), this.storedSession());
   }
 
   private buildUrl(path: string, options: RequestOptions): string {
@@ -188,14 +204,28 @@ export class ApiClient {
   }
 
   private async exchangeRefreshToken(refreshToken: string): Promise<RenewalAnswer> {
+    const url = `${this.baseUrl}/api/auth/refresh`;
     try {
-      const response = await fetch(`${this.baseUrl}/api/auth/refresh`, {
+      const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({ refreshToken }),
         signal: AbortSignal.timeout(this.sessionTimeoutMs),
+        redirect: 'manual',
       });
-      return readRenewal(response.status, await response.text());
+      const redirectedTo = await refusedRedirect(response, url);
+      if (redirectedTo !== undefined) {
+        return {
+          result: 'unavailable',
+          reason: `it redirects to ${redirectedTo}`,
+          hint: REDIRECT_HINT,
+        };
+      }
+      const text = await response.text();
+      const answer = readRenewal(response.status, text);
+      return answer.result === 'renewed'
+        ? answer
+        : readRenewal(response.status, withoutSecrets(text, [refreshToken]));
     } catch (error) {
       return {
         result: 'unavailable',
@@ -218,7 +248,7 @@ export class ApiClient {
       }
       if (failure === undefined || answer.result === 'unavailable') failure = answer;
     }
-    this.refreshFailure = failure?.reason;
+    this.refreshFailure = failure;
     return failure?.result ?? 'refused';
   }
 
@@ -233,6 +263,7 @@ export class ApiClient {
 
     const stored = this.storedSession();
     if (stored === undefined || stored.refreshToken !== storedBefore) return;
+    if (stored.personalToken !== undefined && storedBefore !== usedRefreshToken) return;
     if (this.persistTokens && this.profileName) {
       updateProfile(this.profileName, {
         token: this.token,
@@ -249,10 +280,14 @@ export class ApiClient {
   }
 
   private renewalFailure(result: FailedRenewal['result']): CliError {
-    const reason = this.refreshFailure === undefined ? '.' : `: ${this.refreshFailure}`;
+    const failure = this.refreshFailure;
+    const reason = failure === undefined ? '.' : `: ${failure.reason}`;
     return result === 'refused'
       ? new AuthError(`Authentication rejected by ${this.baseUrl}${reason}`, this.signInHint)
-      : new RenewalError(`Could not renew the session with ${this.baseUrl}${reason}`);
+      : new RenewalError(
+          `Could not renew the session with ${this.baseUrl}${reason}`,
+          failure?.hint,
+        );
   }
 
   private async send(
@@ -264,7 +299,7 @@ export class ApiClient {
     const url = this.buildUrl(path, options);
     detail(`${method} ${url}`);
 
-    const { form, timeoutMs } = options;
+    const { form, timeoutMs, refuseRedirect } = options;
     const headers = this.headers(options);
     const json = options.body === undefined ? undefined : JSON.stringify(options.body);
     const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
@@ -274,13 +309,28 @@ export class ApiClient {
     try {
       response = options.longRunning
         ? await requestWithoutHeaderTimeout(url, method, headers, json)
-        : await fetch(url, { method, headers, body: form ?? json, signal });
+        : await fetch(url, {
+            method,
+            headers,
+            body: form ?? json,
+            signal,
+            redirect: refuseRedirect ? 'manual' : 'follow',
+          });
     } catch (error) {
       if (error instanceof IndeterminateError) throw error;
       throw new CliError(
         `Cannot reach ${this.baseUrl}: ${describeFetchFailure(error, timeoutMs)}`,
         EXIT_FAILURE,
         'Check --url, your network, and whether the editor service is running.',
+      );
+    }
+
+    const redirectedTo = refuseRedirect ? await refusedRedirect(response, url) : undefined;
+    if (redirectedTo !== undefined) {
+      throw new CliError(
+        `${this.baseUrl} redirects to ${redirectedTo}. Passwords and tokens are not sent on to another address.`,
+        EXIT_FAILURE,
+        REDIRECT_HINT,
       );
     }
 
@@ -293,13 +343,26 @@ export class ApiClient {
     return response;
   }
 
-  private async request(method: string, path: string, options: RequestOptions): Promise<Response> {
-    const response = await this.send(method, path, options, true);
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new ApiError(method, path, response.status, body);
-    }
+  private async request(
+    method: string,
+    path: string,
+    options: RequestOptions,
+    allowRefresh = true,
+  ): Promise<Response> {
+    const response = await this.send(method, path, options, allowRefresh);
+    if (!response.ok) throw await this.apiError(method, path, response);
     return response;
+  }
+
+  private async apiError(
+    method: string,
+    path: string,
+    response: Response,
+    ...secrets: string[]
+  ): Promise<ApiError> {
+    const body = await response.text().catch(() => '');
+    const clean = withoutSecrets(body, [this.token, this.refreshToken, ...secrets]);
+    return new ApiError(method, path, response.status, clean);
   }
 
   async getJson<T>(path: string, options: RequestOptions = {}): Promise<T> {
@@ -351,20 +414,56 @@ export class ApiClient {
     const response = await this.send(
       'POST',
       '/api/auth/login',
-      { body: { username, password }, anonymous: true, withOrg: false },
+      { body: { username, password }, anonymous: true, withOrg: false, refuseRedirect: true },
       false,
     );
     if (!response.ok && response.status !== 401) {
-      const body = await response.text().catch(() => '');
-      throw new ApiError('POST', '/api/auth/login', response.status, body);
+      throw await this.apiError('POST', '/api/auth/login', response, password);
     }
-    const payload = (await response.json()) as LoginResponse;
+    const answer = jsonObject(await response.text());
+    if (answer === undefined) {
+      throw new CliError(
+        `${this.baseUrl} answered the sign-in with HTTP ${response.status} and something other than JSON`,
+        EXIT_FAILURE,
+        'Check that --url is the address of an editor.',
+      );
+    }
+    const payload = answer as Record<string, unknown> & LoginResponse;
     if (!payload.success || !payload.token) {
-      throw new AuthError(payload.error ?? 'Login failed.', 'Check the email and password.');
+      const reason = textField(payload, 'error') ?? 'Login failed.';
+      throw new AuthError(withoutSecrets(reason, [password]), 'Check the email and password.');
     }
     this.token = payload.token;
     this.refreshToken = payload.refreshToken;
     return withNamedUserFields(payload);
+  }
+
+  async signInWithPersonalToken(
+    name: string,
+    expiresInDays: number | undefined,
+  ): Promise<StoredPersonalToken> {
+    const response = await this.request(
+      'POST',
+      PERSONAL_TOKENS_PATH,
+      { ...this.tokenRequestOptions(), body: { name, expiresInDays } },
+      false,
+    );
+
+    const issued = readIssuedToken(await response.text());
+    if (issued === undefined) {
+      throw new CliError(`${this.baseUrl} answered with something other than a token`);
+    }
+    const answer = await this.exchangeRefreshToken(issued.secret);
+    if (answer.result === 'refused') {
+      const refusal = `${this.baseUrl} refused the token it had just issued: ${answer.reason}`;
+      const failure = await this.revoke(issued.id, false).then(() => undefined, failureReason);
+      throw failure === undefined
+        ? new AuthError(refusal)
+        : new CliError(`${refusal}\nRevoking it failed as well: ${failure}`);
+    }
+    if (answer.result === 'renewed') this.token = answer.session.token;
+    this.refreshToken = issued.secret;
+    return issued;
   }
 
   async currentUser(): Promise<LoginResponse> {
@@ -378,12 +477,36 @@ export class ApiClient {
 
   async logout(): Promise<void> {
     if (!this.refreshToken) return;
-    await this.request('POST', '/api/auth/logout', {
+    const response = await this.request('POST', '/api/auth/logout', {
       body: { refreshToken: this.refreshToken },
       anonymous: true,
       withOrg: false,
       timeoutMs: this.sessionTimeoutMs,
-    }).catch(() => undefined);
+      refuseRedirect: true,
+    });
+    if (jsonObject(await response.text()) === undefined) {
+      throw new CliError(`${this.baseUrl} answered the sign-out with something other than JSON`);
+    }
+  }
+
+  private tokenRequestOptions(): RequestOptions {
+    return { withOrg: false, timeoutMs: this.sessionTimeoutMs, refuseRedirect: true };
+  }
+
+  private async revoke(id: number, allowRefresh: boolean): Promise<void> {
+    const path = `${PERSONAL_TOKENS_PATH}/${id}`;
+    const { status } = await this.request('DELETE', path, this.tokenRequestOptions(), allowRefresh);
+    if (status !== 204) {
+      throw new CliError(`DELETE ${path} was answered with HTTP ${status}, not as a revocation`);
+    }
+  }
+
+  revokePersonalToken(id: number): Promise<void> {
+    return this.revoke(id, true);
+  }
+
+  activePersonalTokens(): Promise<PersonalTokenDTO[]> {
+    return this.getJson<PersonalTokenDTO[]>(PERSONAL_TOKENS_PATH, this.tokenRequestOptions());
   }
 
   get accessToken(): string | undefined {

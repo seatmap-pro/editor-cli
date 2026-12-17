@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiClient, RefreshResult } from '../api/client.js';
+import type { PersonalTokenDetails } from '../config/profiles.js';
 import { renewalDueAt, startKeepAlive } from './keepAlive.js';
 import type { KeepAlive } from './keepAlive.js';
 import type { ProfileSlot } from './sessions.js';
@@ -22,6 +23,7 @@ interface Harness {
   clock: { now: number };
   session: {
     refreshToken: string | undefined;
+    personalToken?: PersonalTokenDetails;
     outcomes: Array<RefreshResult | Error>;
     renewedAs?: string;
   };
@@ -34,6 +36,7 @@ function harness(refreshToken: string | undefined): Harness {
 
   const client = {
     freshestRefreshToken: () => session.refreshToken,
+    personalToken: () => session.personalToken,
     refreshSession: async (): Promise<RefreshResult> => {
       attempts.push(session.refreshToken ?? '');
       const outcome = session.outcomes.shift() ?? 'renewed';
@@ -117,6 +120,38 @@ describe('startKeepAlive', () => {
     setup.clock.now = ISSUED_AT + 31 * MINUTE;
 
     await start(setup).check();
+
+    expect(setup.attempts).toHaveLength(1);
+  });
+
+  it('has nothing to do for a personal access token, which no renewal extends', async () => {
+    const setup = harness('opaque');
+    setup.session.personalToken = {
+      id: 12,
+      name: 'laptop',
+      expiresAt: new Date(ISSUED_AT + TWO_HOURS).toISOString(),
+    };
+    setup.clock.now = ISSUED_AT + 119 * MINUTE;
+
+    await start(setup).check();
+
+    expect(setup.attempts).toEqual([]);
+  });
+
+  it('takes over again when an ordinary session replaces the personal access token', async () => {
+    const setup = harness('opaque');
+    setup.session.personalToken = {
+      id: 12,
+      name: 'laptop',
+      expiresAt: new Date(ISSUED_AT + TWO_HOURS).toISOString(),
+    };
+    const keepAlive = start(setup);
+    await keepAlive.check();
+
+    setup.session.personalToken = undefined;
+    setup.session.refreshToken = jwt(ISSUED_AT, TWO_HOURS);
+    setup.clock.now = ISSUED_AT + 31 * MINUTE;
+    await keepAlive.check();
 
     expect(setup.attempts).toHaveLength(1);
   });

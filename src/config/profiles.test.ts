@@ -40,6 +40,26 @@ describe('the profile store', () => {
     expect(getProfile('stage')?.token).toBe('access');
   });
 
+  it('gives a personal access token precedence over another stored refresh token', () => {
+    const personalToken = {
+      id: 12,
+      name: 'laptop',
+      expiresAt: '2030-04-01T12:00:00Z',
+      secret: 'personal-secret',
+    };
+    saveProfile('stage', {
+      baseUrl: 'https://editor.example.com',
+      refreshToken: 'ordinary',
+      personalToken,
+    });
+
+    expect(getProfile('stage')).toEqual({
+      baseUrl: 'https://editor.example.com',
+      refreshToken: 'personal-secret',
+      personalToken,
+    });
+  });
+
   it('updates nothing for a profile that is not stored', () => {
     updateProfile('missing', { token: 'access' });
 
@@ -65,6 +85,23 @@ describe('resolveTarget', () => {
       orgId: 4,
       override: undefined,
     });
+  });
+
+  it('takes the personal access token before any other stored refresh token', () => {
+    saveProfile('stage', {
+      baseUrl: STAGE,
+      token: 'access',
+      refreshToken: 'ordinary',
+      personalToken: {
+        id: 12,
+        name: 'laptop',
+        expiresAt: '2030-04-01T12:00:00Z',
+        secret: 'personal-secret',
+      },
+    });
+
+    expect(resolveTarget({ profile: 'stage' }).refreshToken).toBe('personal-secret');
+    expect(resolveTarget({ profile: 'stage', url: OTHER }).refreshToken).toBeUndefined();
   });
 
   it('keeps the stored session when the same instance is named again', () => {

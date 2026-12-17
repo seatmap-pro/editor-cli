@@ -410,7 +410,43 @@ describe('an instance that takes a request and never answers', () => {
   });
 
   it('does not hold up a sign-out', async () => {
-    await expect(client().logout()).resolves.toBeUndefined();
+    await expect(client().logout()).rejects.toThrow(`Cannot reach ${BASE_URL}: no answer within`);
+  });
+});
+
+describe('a sign-out', () => {
+  const signedIn = (): ApiClient => new ApiClient({ baseUrl: BASE_URL, refreshToken: 'held' });
+
+  it('sends the refresh token and settles with the answer', async () => {
+    const { sent } = recordRequests(() => reply(200));
+
+    await expect(signedIn().logout()).resolves.toBeUndefined();
+
+    expect(sent).toEqual([
+      { url: `${BASE_URL}/api/auth/logout`, authorization: undefined, refreshToken: 'held' },
+    ]);
+  });
+
+  it('fails when the instance could not do it', async () => {
+    recordRequests(() => reply(500, { message: 'Internal server error' }));
+
+    await expect(signedIn().logout()).rejects.toBeInstanceOf(ApiError);
+  });
+
+  it('does not take a web page for a confirmation', async () => {
+    recordRequests(() => new Response('<html>Sign in to the network</html>', { status: 200 }));
+
+    await expect(signedIn().logout()).rejects.toThrow(
+      `${BASE_URL} answered the sign-out with something other than JSON`,
+    );
+  });
+
+  it('has nothing to send without a refresh token', async () => {
+    const { sent } = recordRequests(() => reply(200));
+
+    await new ApiClient({ baseUrl: BASE_URL, token: 'access' }).logout();
+
+    expect(sent).toEqual([]);
   });
 });
 

@@ -53,6 +53,7 @@ export function startKeepAlive(
     const session = slot.session();
     const refreshToken = session?.client.freshestRefreshToken();
     if (session === undefined || refreshToken === undefined) return;
+    if (session.client.personalToken() !== undefined) return;
 
     const state = stateOf(slot);
     if (state.refused === refreshToken) return;

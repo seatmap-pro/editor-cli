@@ -9,10 +9,21 @@ export interface ProfileUser {
   name?: string;
 }
 
+export interface PersonalTokenDetails {
+  id: number;
+  name: string;
+  expiresAt: string;
+}
+
+export interface StoredPersonalToken extends PersonalTokenDetails {
+  secret: string;
+}
+
 export interface Profile {
   baseUrl: string;
   token?: string;
   refreshToken?: string;
+  personalToken?: StoredPersonalToken;
   orgId?: number;
   user?: ProfileUser;
 }
@@ -71,7 +82,10 @@ export function resolveProfileName(explicit?: string): string {
 }
 
 export function getProfile(name: string): Profile | undefined {
-  return readConfig().profiles[name];
+  const profile = readConfig().profiles[name];
+  return profile?.personalToken === undefined
+    ? profile
+    : { ...profile, refreshToken: profile.personalToken.secret };
 }
 
 export function saveProfile(name: string, profile: Profile, makeCurrent = true): void {

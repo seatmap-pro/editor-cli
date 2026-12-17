@@ -28,9 +28,13 @@ To work on the CLI itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 seatmap login --url https://editor.example.com
 ```
 
-Credentials are prompted for (the password is masked) unless `--email`/`--password` or `SEATMAP_EMAIL`/`SEATMAP_PASSWORD` are supplied. The session is stored in `~/.config/seatmap/cli.json` with mode `0600`. Expired access tokens are refreshed automatically and written back. A session that goes unused for longer than the instance's refresh lifetime ends, and `seatmap login` starts a new one; a running MCP server can [keep it alive](#staying-signed-in).
+Credentials are prompted for (the password is masked) unless `--email`/`--password` or `SEATMAP_EMAIL`/`SEATMAP_PASSWORD` are supplied. The password is used for the sign-in only and is never stored.
 
-A stored session is used only for the instance it was created on. When `--url` or `SEATMAP_API_URL` names another one, sign in there under a profile of its own.
+On an instance that offers [personal access tokens](#personal-access-tokens), the sign-in creates one for this profile, and the profile stays signed in until that token expires. Elsewhere, or with `--no-token`, the profile holds an ordinary session. It ends when it goes unused for longer than the instance's refresh lifetime, and `seatmap login` starts a new one; a running MCP server can [keep it alive](#staying-signed-in).
+
+The sign-in is stored in `~/.config/seatmap/cli.json` with mode `0600`. Expired access tokens are refreshed automatically and written back. `seatmap whoami` shows until when the profile is signed in, and `seatmap logout` ends the sign-in and removes the profile.
+
+A stored sign-in is used only for the instance it was created on. When `--url` or `SEATMAP_API_URL` names another one, sign in there under a profile of its own. Passwords and tokens are never sent on to another address: when the instance answers a sign-in with a redirect, the command stops and names the address it points to.
 
 Multiple environments live side by side as named profiles:
 
@@ -42,6 +46,23 @@ seatmap profiles use dev
 ```
 
 Signing in makes that profile the current one, the target of every command that names no profile. A sign-in to a [production host](#safety) is the exception: it leaves another current profile in place, so commands and scripts that rely on the current profile never move to production on their own. `seatmap profiles use <name>` switches explicitly.
+
+### Personal access tokens
+
+```bash
+seatmap login --profile dev --url https://editor.example.com --token-days 30
+seatmap tokens
+seatmap tokens revoke 12
+seatmap logout --profile dev
+```
+
+The instance decides whether it offers personal access tokens and how long one may stay valid, 90 days unless it is set otherwise. `seatmap login` asks for that longest time; `--token-days` asks for less. Signing in again replaces the profile's token and revokes the earlier one.
+
+`seatmap tokens` lists the active tokens of the account with their expiry and last use, and marks the one the profile holds. Each is named after the computer and the profile it was created for. `seatmap tokens revoke` ends the ones you name, for example those of a computer you no longer use, and signs out whatever used them. The token itself is never printed.
+
+A token stops working when it expires or is revoked, when the password of its account changes, and when the account is disabled. Signing out of the editor in a browser does not end it. `seatmap logout` revokes the token of the profile and leaves the browser sessions alone. When the instance cannot be reached, it keeps the profile, so that the token can still be revoked later; `--force` removes the profile anyway.
+
+In a CI job that signs in on every run, pass `--no-token`. Each run would otherwise leave a token behind until it expires, and an account can hold only a limited number of them. When no further token can be created, `seatmap login` says so and stores an ordinary session.
 
 ## Build a schema
 
@@ -520,22 +541,24 @@ seatmap mcp --profile staging --profile live
 
 ### Staying signed in
 
-A stored session lasts as long as the instance's refresh lifetime, counted from the last time it was renewed; a few hours is typical. Using a session that is still alive renews it, but a session left idle for longer than that ends, and the next call says so.
+A profile that holds a [personal access token](#personal-access-tokens) stays signed in until the token expires. The server does not have to run in between, and nothing has to renew the token. `seatmap_session` shows until when the sign-in lasts and, during its last seven days, gives the command that starts a new one.
+
+An ordinary session lasts as long as the instance's refresh lifetime, counted from the last time it was renewed; a few hours is typical. Using a session that is still alive renews it, but a session left idle for longer than that ends, and the next call says so. The server can renew such sessions while it runs:
 
 ```bash
 seatmap mcp --profile staging,live --keep-alive
 ```
 
-With `--keep-alive` the server checks once a minute and renews each session when a quarter of its lifetime has passed. The renewed tokens are written to the profile, so the `seatmap` command and any other server reading the same profile store stay signed in as well. An instance that does not answer within 15 seconds is tried again at the next check and does not hold up the others.
+With `--keep-alive` the server checks once a minute and renews each ordinary session when a quarter of its lifetime has passed. The renewed tokens are written to the profile, so the `seatmap` command and any other server reading the same profile store stay signed in as well. An instance that does not answer within 15 seconds is tried again at the next check and does not hold up the others.
 
 A token in `SEATMAP_TOKEN` cannot be renewed; it lasts until it expires.
 
-The server can only renew a session while it runs. A session still ends when:
+The server can only renew a session while it runs. An ordinary session still ends when:
 
 - the server is not running, or the computer sleeps, for longer than the refresh lifetime;
-- the account signs out. `seatmap logout`, and signing out of the editor in a browser, end every session of that account.
+- the account signs out. Signing out of the editor in a browser ends every ordinary session of that account, and so does `seatmap logout` for a profile that holds one.
 
-The server never handles a password and has no tool that takes one. When a session has ended, the failing tool names the command that restores it, for example `seatmap login --profile live --url https://editor.example.com`. Run it in a terminal and repeat the request: the server picks the new session up without a restart. `seatmap_session` shows until when each session lasts and whether the server renews it.
+The server never handles a password and has no tool that takes one. When a sign-in has ended, the failing tool names the command that restores it, for example `seatmap login --profile live --url https://editor.example.com`. Run it in a terminal and repeat the request: the server picks the new sign-in up without a restart. `seatmap_session` shows what each profile is signed in with, until when, and whether the server renews it.
 
 ### Claude Desktop
 
@@ -553,7 +576,7 @@ The server also comes as a Claude Desktop extension, a `.mcpb` bundle with the s
 | Setting        | Default | Meaning                                                                              |
 | -------------- | ------- | ------------------------------------------------------------------------------------ |
 | Profiles       | empty   | Stored profiles to connect, separated by commas. Empty means the current profile     |
-| Stay signed in | on      | `--keep-alive`                                                                       |
+| Stay signed in | on      | `--keep-alive`, for profiles that hold an ordinary session                           |
 | Allow builds   | off     | `--allow-write`                                                                      |
 | Spec folder    | empty   | `--root`: where spec and underlay files are read from. Empty means inline specs only |
 
@@ -571,7 +594,7 @@ claude mcp add seatmap -- seatmap mcp --profile staging,live --keep-alive
 
 | Tool                         | Writes | Purpose                                                                |
 | ---------------------------- | ------ | ---------------------------------------------------------------------- |
-| `seatmap_session`            | no     | Each instance and profile: production, signed in as whom, until when   |
+| `seatmap_session`            | no     | Each instance and profile: production, signed in as whom and how long  |
 | `seatmap_list_venues`        | no     | Page through venues                                                    |
 | `seatmap_list_schemas`       | no     | Schemas belonging to one venue                                         |
 | `seatmap_get_schema`         | no     | Metadata for one schema                                                |
@@ -593,7 +616,7 @@ claude mcp add seatmap -- seatmap mcp --profile staging,live --keep-alive
 - **Read outside its file directory.** Spec and underlay paths are resolved against the directory the server was started in, or the one given with `--root`. Their resolved filesystem locations must stay inside that directory, including when a path uses symbolic links. The Claude Desktop bundle has no such directory until its Spec folder is set, and takes inline specs only until then.
 - **Run a JavaScript spec.** `seatmap build` accepts a module spec; the MCP path takes JSON only, because here the client chooses the path rather than the operator.
 - **Take a password.** Signing in happens in a terminal. No tool accepts credentials, and the server tells the assistant never to ask for them.
-- **Hand over a secret.** API tokens, private keys and passwords are left out of every answer. `seatmap_session` names the signed-in account, its roles and its organizations, and nothing that could sign in as any of them.
+- **Hand over a secret.** Personal access tokens, API tokens, private keys and passwords are left out of every answer. `seatmap_session` names the signed-in account, its roles and its organizations, and nothing that could sign in as any of them.
 - **Choose an instance for you.** When several profiles are served, a call that names none is refused.
 
 Every tool except `seatmap_session`, `seatmap_validate_spec` and a dry-run build needs a stored session, and says so plainly rather than passing an unauthenticated request to the API.
@@ -614,9 +637,9 @@ What that means in practice: pin a CLI version, and expect that a newer editor i
 
 ## Safety
 
-Deleting and replacing prompt for confirmation; `--yes` skips the prompt for automation.
+Deleting, replacing and revoking tokens prompt for confirmation; `--yes` skips the prompt for automation.
 
-Any host under `seatmap.pro` counts as production, and mutations against it are refused unless `--force` is also passed. Add more hosts through `SEATMAP_CLI_PRODUCTION_HOSTS` (comma-separated, `*.example.com` allowed) or a `productionHosts` array in the config file — do that for any self-hosted customer production instance you connect to.
+Any host under `seatmap.pro` counts as production, and mutations against it are refused unless `--force` is also passed. Signing in and out works there without it. Add more hosts through `SEATMAP_CLI_PRODUCTION_HOSTS` (comma-separated, `*.example.com` allowed) or a `productionHosts` array in the config file — do that for any self-hosted customer production instance you connect to.
 
 `--force-delete` maps to the service's `forceDelete` flag, which permits removing seats that have already been sold. It requires typing the phrase `force-delete` to confirm. It does not override your organization's deletion settings: while deleting sold seats is prohibited they are still refused, and while deleting sections is prohibited, a push that would remove existing sections or shapes, `--replace` included, is refused.
 

@@ -9,6 +9,7 @@ import { libraryCommand } from './commands/library.js';
 import { mcpCommand } from './commands/mcp.js';
 import { orgsCommand } from './commands/orgs.js';
 import { schemasCommand } from './commands/schemas.js';
+import { tokensCommand } from './commands/tokens.js';
 import { venuesCommand } from './commands/venues.js';
 
 const HELP_FLAGS = new Set(['-h', '--help', 'help']);
@@ -51,6 +52,9 @@ async function dispatch(argv: readonly string[]): Promise<number> {
       return EXIT_OK;
     case 'profiles':
       await profilesCommand(rest);
+      return EXIT_OK;
+    case 'tokens':
+      await tokensCommand(rest);
       return EXIT_OK;
     case 'orgs':
       await orgsCommand(rest);
