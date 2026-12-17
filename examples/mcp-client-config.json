@@ -4,6 +4,10 @@
       "command": "seatmap",
       "args": ["mcp", "--profile", "dev"]
     },
+    "seatmap-staging-and-live": {
+      "command": "seatmap",
+      "args": ["mcp", "--profile", "staging", "--profile", "live", "--keep-alive"]
+    },
     "seatmap-writable": {
       "command": "seatmap",
       "args": ["mcp", "--profile", "staging", "--allow-write"]

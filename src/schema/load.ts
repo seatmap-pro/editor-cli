@@ -24,7 +24,7 @@ function assertContained(target: string, root: string, what: string): void {
   if (step === '' || step === '..' || step.startsWith(`..${sep}`) || isAbsolute(step)) {
     throw new UsageError(
       `${what} resolves outside ${root} and was refused.`,
-      'Paths are restricted to the directory the server was started in.',
+      'Paths are restricted to the directory the server reads files from.',
     );
   }
 }

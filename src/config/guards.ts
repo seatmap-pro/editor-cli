@@ -57,6 +57,7 @@ export interface GuardContext {
   baseUrl: string;
   action: string;
   force: boolean;
+  hint?: string;
 }
 
 export function assertMutationAllowed(context: GuardContext): void {
@@ -64,6 +65,6 @@ export function assertMutationAllowed(context: GuardContext): void {
   if (context.force) return;
   throw new RefusedError(
     `Refusing to ${context.action} against production target ${hostOf(context.baseUrl)}.`,
-    'Re-run with --force if this is intentional.',
+    context.hint ?? 'Re-run with --force if this is intentional.',
   );
 }

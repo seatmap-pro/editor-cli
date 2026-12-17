@@ -71,6 +71,17 @@ describe('assertMutationAllowed', () => {
     ).toThrow(RefusedError);
   });
 
+  it('points at --force unless the caller has no such switch', () => {
+    const refusal = { baseUrl: 'https://editor.seatmap.pro', action: 'build', force: false };
+
+    expect(() => assertMutationAllowed(refusal)).toThrow(
+      expect.objectContaining({ hint: expect.stringContaining('--force') }),
+    );
+    expect(() => assertMutationAllowed({ ...refusal, hint: 'Not available here.' })).toThrow(
+      expect.objectContaining({ hint: 'Not available here.' }),
+    );
+  });
+
   it('allows mutations against production with --force', () => {
     expect(() =>
       assertMutationAllowed({

@@ -1,4 +1,5 @@
-import { ApiClient } from '../api/client.js';
+import type { ApiClient } from '../api/client.js';
+import { clientFor } from '../api/targetClient.js';
 import { boolOption, numberOption, parseCommandArgs, stringOption } from '../cli/args.js';
 import type { OptionSpecs, OptionValues } from '../cli/args.js';
 import { configureOutput } from '../cli/output.js';
@@ -28,16 +29,8 @@ export function createContext(argv: readonly string[], options: OptionSpecs = {}
     org: numberOption(values, 'org'),
   });
 
-  const client = new ApiClient({
-    baseUrl: target.baseUrl,
-    token: target.token,
-    refreshToken: target.refreshToken,
-    orgId: target.orgId,
-    profileName: target.profileName,
-  });
-
   return {
-    client,
+    client: clientFor(target),
     values,
     positionals,
     target,

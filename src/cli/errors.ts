@@ -31,6 +31,13 @@ export class AuthError extends CliError {
   }
 }
 
+export class RenewalError extends CliError {
+  constructor(message: string, hint = 'The session may still be valid. Try again in a moment.') {
+    super(message, EXIT_FAILURE, hint);
+    this.name = 'RenewalError';
+  }
+}
+
 export class RefusedError extends CliError {
   constructor(message: string, hint?: string) {
     super(message, EXIT_REFUSED, hint);
@@ -62,6 +69,7 @@ const GATEWAY_STATUSES = new Set([502, 503, 504]);
 export function leavesWriteUnconfirmed(error: unknown): boolean {
   if (error instanceof IndeterminateError) return true;
   if (error instanceof UsageError || error instanceof AuthError) return false;
+  if (error instanceof RenewalError) return false;
   if (error instanceof RefusedError) return false;
   if (error instanceof ApiError) return GATEWAY_STATUSES.has(error.status);
   return true;

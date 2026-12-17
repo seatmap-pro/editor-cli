@@ -1,15 +1,30 @@
-import { ApiError, AuthError, CliError, EXIT_FAILURE, IndeterminateError } from '../cli/errors.js';
+import {
+  ApiError,
+  AuthError,
+  CliError,
+  EXIT_FAILURE,
+  IndeterminateError,
+  RenewalError,
+} from '../cli/errors.js';
 import { detail } from '../cli/output.js';
-import { getProfile, updateProfile } from '../config/profiles.js';
+import { getProfile, normalizeBaseUrl, updateProfile } from '../config/profiles.js';
+import type { Profile } from '../config/profiles.js';
+import { readRenewal } from './renewal.js';
+import type { FailedRenewal, RenewalAnswer, RenewedSession } from './renewal.js';
+import { tokenWindow } from './tokenWindow.js';
 import type { LoginResponse } from './types.js';
+import { withNamedUserFields } from './user.js';
 
-function describeFetchFailure(error: unknown): string {
-  if (error instanceof Error) {
-    const cause = (error as { cause?: unknown }).cause;
-    if (cause instanceof Error && cause.message.length > 0) return cause.message;
-    return error.message;
+const SESSION_TIMEOUT_MS = 15_000;
+const SENDABLE_TOKEN = /^[\x21-\x7e]+$/;
+
+function describeFetchFailure(error: unknown, timeoutMs?: number): string {
+  if (!(error instanceof Error)) return String(error);
+  if (error.name === 'TimeoutError' && timeoutMs !== undefined) {
+    return `no answer within ${timeoutMs / 1000} seconds`;
   }
-  return String(error);
+  const cause = (error as { cause?: unknown }).cause;
+  return cause instanceof Error && cause.message.length > 0 ? cause.message : error.message;
 }
 
 export type QueryValue = string | number | boolean | undefined;
@@ -56,13 +71,17 @@ async function requestWithoutHeaderTimeout(
 export interface RequestOptions {
   query?: Record<string, QueryValue>;
   body?: unknown;
+  form?: FormData;
   withOrg?: boolean;
   anonymous?: boolean;
   accept?: string;
   longRunning?: boolean;
+  timeoutMs?: number;
 }
 
 const LONG_RUNNING_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
+
+export type RefreshResult = RenewalAnswer['result'];
 
 export interface ApiClientOptions {
   baseUrl: string;
@@ -71,6 +90,8 @@ export interface ApiClientOptions {
   orgId?: number;
   profileName?: string;
   persistTokens?: boolean;
+  signInHint?: string;
+  sessionTimeoutMs?: number;
 }
 
 export class ApiClient {
@@ -80,8 +101,11 @@ export class ApiClient {
   private token: string | undefined;
   private refreshToken: string | undefined;
   private refreshFailure: string | undefined;
+  private refreshing: Promise<RefreshResult> | undefined;
   private readonly profileName: string | undefined;
   private readonly persistTokens: boolean;
+  private readonly signInHint: string | undefined;
+  private readonly sessionTimeoutMs: number;
 
   constructor(options: ApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -90,12 +114,49 @@ export class ApiClient {
     this.orgId = options.orgId;
     this.profileName = options.profileName;
     this.persistTokens = options.persistTokens ?? true;
+    this.signInHint = options.signInHint;
+    this.sessionTimeoutMs = options.sessionTimeoutMs ?? SESSION_TIMEOUT_MS;
+  }
+
+  hasSession(): boolean {
+    if (!this.token) this.adoptStoredSession();
+    return Boolean(this.token);
   }
 
   requireAuth(): void {
-    if (!this.token) {
-      throw new AuthError(`Not authenticated against ${this.baseUrl}.`);
+    if (!this.hasSession()) {
+      throw new AuthError(`Not authenticated against ${this.baseUrl}.`, this.signInHint);
     }
+  }
+
+  private storedSession(): Profile | undefined {
+    if (!this.profileName) return undefined;
+    const stored = getProfile(this.profileName);
+    if (!stored || normalizeBaseUrl(stored.baseUrl) !== this.baseUrl) return undefined;
+    return stored;
+  }
+
+  private adoptStoredSession(): void {
+    const stored = this.storedSession();
+    if (!stored?.token) return;
+    this.token = stored.token;
+    this.refreshToken = stored.refreshToken;
+  }
+
+  private refreshCandidates(): string[] {
+    const known = [this.refreshToken, this.storedSession()?.refreshToken].filter(
+      (token): token is string => typeof token === 'string' && token.length > 0,
+    );
+    const expiry = (token: string): number => tokenWindow(token)?.expiresAt ?? 0;
+    return [...new Set(known)].sort((first, second) => expiry(second) - expiry(first));
+  }
+
+  freshestRefreshToken(): string | undefined {
+    return this.refreshCandidates()[0];
+  }
+
+  sessionExpiresAt(): number | undefined {
+    return tokenWindow(this.refreshToken)?.expiresAt;
   }
 
   private buildUrl(path: string, options: RequestOptions): string {
@@ -114,60 +175,84 @@ export class ApiClient {
   private headers(options: RequestOptions): Record<string, string> {
     const headers: Record<string, string> = { Accept: options.accept ?? 'application/json' };
     if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-    if (!options.anonymous && this.token) headers['Authorization'] = `Bearer ${this.token}`;
+    if (!options.anonymous && this.token) headers['Authorization'] = this.bearer(this.token);
     return headers;
   }
 
-  private async exchangeRefreshToken(refreshToken: string): Promise<LoginResponse | string> {
-    const response = await fetch(`${this.baseUrl}/api/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ refreshToken }),
-    });
-    const text = await response.text().catch(() => '');
-    if (!response.ok && response.status !== 401)
-      return `HTTP ${response.status} ${text.trim()}`.trim();
-
-    let payload: LoginResponse;
-    try {
-      payload = JSON.parse(text) as LoginResponse;
-    } catch {
-      return `refresh returned a non-JSON body: ${text.slice(0, 200)}`;
-    }
-    if (!payload.token) return payload.error ?? 'refresh returned no access token';
-    return payload;
+  private bearer(token: string): string {
+    if (SENDABLE_TOKEN.test(token)) return `Bearer ${token}`;
+    throw new AuthError(
+      `The token for ${this.baseUrl} holds a space, a line break or another character that a token cannot have.`,
+      this.signInHint,
+    );
   }
 
-  private async attemptRefresh(): Promise<boolean> {
-    if (!this.refreshToken) return false;
-    detail('Access token rejected, attempting refresh');
+  private async exchangeRefreshToken(refreshToken: string): Promise<RenewalAnswer> {
+    try {
+      const response = await fetch(`${this.baseUrl}/api/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+        signal: AbortSignal.timeout(this.sessionTimeoutMs),
+      });
+      return readRenewal(response.status, await response.text());
+    } catch (error) {
+      return {
+        result: 'unavailable',
+        reason: describeFetchFailure(error, this.sessionTimeoutMs),
+      };
+    }
+  }
 
-    let outcome = await this.exchangeRefreshToken(this.refreshToken);
+  private async attemptRefresh(): Promise<RefreshResult> {
+    const storedBefore = this.storedSession()?.refreshToken;
+    const candidates = this.refreshCandidates();
+    if (candidates.length > 0) detail('Renewing the session');
 
-    if (typeof outcome === 'string' && this.profileName) {
-      const stored = getProfile(this.profileName)?.refreshToken;
-      if (stored && stored !== this.refreshToken) {
-        detail('Refresh rejected, retrying with the refresh token stored on disk');
-        outcome = await this.exchangeRefreshToken(stored);
+    let failure: FailedRenewal | undefined;
+    for (const candidate of candidates) {
+      const answer = await this.exchangeRefreshToken(candidate);
+      if (answer.result === 'renewed') {
+        this.acceptSession(answer.session, candidate, storedBefore);
+        return 'renewed';
       }
+      if (failure === undefined || answer.result === 'unavailable') failure = answer;
     }
+    this.refreshFailure = failure?.reason;
+    return failure?.result ?? 'refused';
+  }
 
-    if (typeof outcome === 'string') {
-      this.refreshFailure = outcome;
-      return false;
-    }
-
+  private acceptSession(
+    session: RenewedSession,
+    usedRefreshToken: string,
+    storedBefore: string | undefined,
+  ): void {
     this.refreshFailure = undefined;
-    this.token = outcome.token;
-    if (outcome.refreshToken) this.refreshToken = outcome.refreshToken;
+    this.token = session.token;
+    this.refreshToken = session.refreshToken ?? usedRefreshToken;
 
+    const stored = this.storedSession();
+    if (stored === undefined || stored.refreshToken !== storedBefore) return;
     if (this.persistTokens && this.profileName) {
       updateProfile(this.profileName, {
         token: this.token,
         refreshToken: this.refreshToken,
       });
     }
-    return true;
+  }
+
+  refreshSession(): Promise<RefreshResult> {
+    this.refreshing ??= this.attemptRefresh().finally(() => {
+      this.refreshing = undefined;
+    });
+    return this.refreshing;
+  }
+
+  private renewalFailure(result: FailedRenewal['result']): CliError {
+    const reason = this.refreshFailure === undefined ? '.' : `: ${this.refreshFailure}`;
+    return result === 'refused'
+      ? new AuthError(`Authentication rejected by ${this.baseUrl}${reason}`, this.signInHint)
+      : new RenewalError(`Could not renew the session with ${this.baseUrl}${reason}`);
   }
 
   private async send(
@@ -179,31 +264,30 @@ export class ApiClient {
     const url = this.buildUrl(path, options);
     detail(`${method} ${url}`);
 
-    const payload = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const { form, timeoutMs } = options;
+    const headers = this.headers(options);
+    const json = options.body === undefined ? undefined : JSON.stringify(options.body);
+    const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
+    const sentWith = this.token;
 
     let response: Response;
     try {
       response = options.longRunning
-        ? await requestWithoutHeaderTimeout(url, method, this.headers(options), payload)
-        : await fetch(url, { method, headers: this.headers(options), body: payload });
+        ? await requestWithoutHeaderTimeout(url, method, headers, json)
+        : await fetch(url, { method, headers, body: form ?? json, signal });
     } catch (error) {
       if (error instanceof IndeterminateError) throw error;
       throw new CliError(
-        `Cannot reach ${this.baseUrl}: ${describeFetchFailure(error)}`,
+        `Cannot reach ${this.baseUrl}: ${describeFetchFailure(error, timeoutMs)}`,
         EXIT_FAILURE,
         'Check --url, your network, and whether the editor service is running.',
       );
     }
 
     if (response.status === 401 && allowRefresh && !options.anonymous) {
-      if (await this.attemptRefresh()) {
-        return this.send(method, path, options, false);
-      }
-      throw new AuthError(
-        this.refreshFailure === undefined
-          ? `Authentication rejected by ${this.baseUrl}.`
-          : `Authentication rejected by ${this.baseUrl}: ${this.refreshFailure}`,
-      );
+      const renewal = this.token === sentWith ? await this.refreshSession() : 'renewed';
+      if (renewal === 'renewed') return this.send(method, path, options, false);
+      throw this.renewalFailure(renewal);
     }
 
     return response;
@@ -241,21 +325,8 @@ export class ApiClient {
       );
     }
 
-    const url = this.buildUrl(path, options);
-    detail(`POST ${url} (multipart)`);
-    const send = async (): Promise<Response> => {
-      const headers: Record<string, string> = { Accept: options.accept ?? '*/*' };
-      if (!options.anonymous && this.token) headers['Authorization'] = `Bearer ${this.token}`;
-      return fetch(url, { method: 'POST', headers, body: form });
-    };
-
-    let response = await send();
-    if (response.status === 401 && !options.anonymous && (await this.attemptRefresh())) {
-      response = await send();
-    }
-    if (!response.ok) {
-      throw new ApiError('POST', path, response.status, await response.text().catch(() => ''));
-    }
+    const accept = options.accept ?? '*/*';
+    const response = await this.request('POST', path, { ...options, accept, form });
     const text = await response.text();
     return (text.length > 0 ? JSON.parse(text) : undefined) as T;
   }
@@ -293,11 +364,16 @@ export class ApiClient {
     }
     this.token = payload.token;
     this.refreshToken = payload.refreshToken;
-    return payload;
+    return withNamedUserFields(payload);
   }
 
   async currentUser(): Promise<LoginResponse> {
-    return this.getJson<LoginResponse>('/api/auth/user/', { withOrg: false });
+    return withNamedUserFields(
+      await this.getJson<LoginResponse>('/api/auth/user/', {
+        withOrg: false,
+        timeoutMs: this.sessionTimeoutMs,
+      }),
+    );
   }
 
   async logout(): Promise<void> {
@@ -306,6 +382,7 @@ export class ApiClient {
       body: { refreshToken: this.refreshToken },
       anonymous: true,
       withOrg: false,
+      timeoutMs: this.sessionTimeoutMs,
     }).catch(() => undefined);
   }
 

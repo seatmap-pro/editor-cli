@@ -1,4 +1,4 @@
-import { CliError, describeError } from '../cli/errors.js';
+import { AuthError, CliError, describeError } from '../cli/errors.js';
 import { packageVersion } from '../cli/version.js';
 import { SECTION_LAYOUT_GUIDANCE } from '../schema/layoutGuidance.js';
 import {
@@ -9,7 +9,9 @@ import {
   serveStdio,
 } from './protocol.js';
 import type { JsonRpcResponse, RequestHandler } from './protocol.js';
-import { availableTools, findTool } from './tools.js';
+import { describeSlots, openSession, selectedSlot, signInAdvice } from './sessions.js';
+import type { McpSession, ProfileSlot } from './sessions.js';
+import { availableTools, findTool, listedInputSchema } from './tools.js';
 import type { McpContext } from './tools.js';
 
 export const SERVER_NAME = 'seatmap-editor-cli';
@@ -17,6 +19,8 @@ export const SERVER_TITLE = 'Seatmap editor CLI';
 
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2024-11-05'] as const;
 export const LATEST_PROTOCOL_VERSION = SUPPORTED_PROTOCOL_VERSIONS[0];
+
+const SECRET_FIELD = /token|secret|password|credential|authorization|(private|api)_?key/i;
 
 const INSTRUCTIONS = `Tools for a Seatmap.pro editor instance.
 
@@ -26,8 +30,24 @@ its structure and seat counts before writing it.
 
 ${SECTION_LAYOUT_GUIDANCE}
 
-Writes are disabled unless the server was started with --allow-write, and a build
-against a production host is refused outright.`;
+Writes are disabled unless the operator turned them on when starting the server, and
+a build against a production host is refused outright.
+
+A tool that reports a missing or ended session names the "seatmap login" command that
+restores it. Give that command to the user to run in a terminal, and never ask for a
+password. Where the "seatmap" command is not installed, the same command runs as
+"npx @seatmap.pro/editor-cli login ...".`;
+
+function instructions(slots: readonly ProfileSlot[]): string {
+  if (slots.length < 2) return INSTRUCTIONS;
+  return `${INSTRUCTIONS}
+
+This server is connected to several editor instances at once, one per stored profile.
+When this connection opened they were: ${describeSlots(slots)}.
+Every tool that reads or writes an editor takes a "profile" argument naming the one to
+use. Never guess it: when the user has not said which environment they mean, ask.
+seatmap_session without a "profile" reports all of them as they are now.`;
+}
 
 function negotiateVersion(requested: unknown): string {
   if (typeof requested !== 'string') return LATEST_PROTOCOL_VERSION;
@@ -35,8 +55,11 @@ function negotiateVersion(requested: unknown): string {
   return supported.includes(requested) ? requested : LATEST_PROTOCOL_VERSION;
 }
 
-function describeToolFailure(error: unknown): string {
+function describeToolFailure(error: unknown, session: McpSession | undefined): string {
   const described = describeError(error);
+  if (error instanceof AuthError && session !== undefined) {
+    return `${described}\n${signInAdvice(session.target)}`;
+  }
   const hint = error instanceof CliError ? error.hint : undefined;
   return hint === undefined ? described : `${described}\n${hint}`;
 }
@@ -48,6 +71,14 @@ interface ToolCallResult {
 
 function textResult(text: string, isError = false): ToolCallResult {
   return { content: [{ type: 'text', text }], isError };
+}
+
+function renderAnswer(value: unknown): string {
+  return JSON.stringify(
+    value,
+    (field, inner: unknown) => (SECRET_FIELD.test(field) ? undefined : inner),
+    2,
+  );
 }
 
 async function callTool(
@@ -66,14 +97,29 @@ async function callTool(
       : {};
 
   const tool = findTool(name, context.allowWrite);
+  let session: McpSession | undefined;
 
   try {
-    if (tool.authOptional !== true) context.client.requireAuth();
-    const value = await tool.run(args, context);
-    return textResult(JSON.stringify(value, null, 2));
+    if (tool.profile !== 'required') {
+      return textResult(renderAnswer(await tool.run(args, context)));
+    }
+
+    const slot = selectedSlot(args, context.slots);
+    const openOnce = (): McpSession => (session ??= openSession(slot));
+    if (tool.authOptional !== true) openOnce().client.requireAuth();
+
+    const value = await tool.run(args, {
+      ...context,
+      get client() {
+        return openOnce().client;
+      },
+      get target() {
+        return openOnce().target;
+      },
+    });
+    return textResult(renderAnswer(value));
   } catch (error) {
-    if (error instanceof RpcError) throw error;
-    return textResult(describeToolFailure(error), true);
+    return textResult(describeToolFailure(error, session), true);
   }
 }
 
@@ -91,7 +137,7 @@ export function createHandler(context: McpContext): RequestHandler {
           protocolVersion: negotiateVersion(params['protocolVersion']),
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: SERVER_NAME, title: SERVER_TITLE, version: packageVersion() },
-          instructions: INSTRUCTIONS,
+          instructions: instructions(context.slots),
         });
 
       case 'ping':
@@ -103,7 +149,7 @@ export function createHandler(context: McpContext): RequestHandler {
             name: tool.name,
             title: tool.title,
             description: tool.description,
-            inputSchema: tool.inputSchema,
+            inputSchema: listedInputSchema(tool, context.slots),
             annotations: { readOnlyHint: !tool.mutating, destructiveHint: tool.mutating },
           })),
         });

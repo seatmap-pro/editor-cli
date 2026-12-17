@@ -9,7 +9,7 @@ Commands
   whoami                      Show the active profile and user
   profiles [list|use <name>]  Inspect or switch stored profiles
 
-  orgs list                   List organizations (global admin)
+  orgs list                   List organizations (needs ROLE_SUPER_ADMIN)
   orgs show <id>              Show one organization
   orgs create --name <n> --email <e>
   orgs members <id>           List the members of an organization
@@ -57,7 +57,9 @@ Commands
 
   build <spec-file>           Compile a schema spec and push it to the editor
 
-  mcp [--allow-write]         Serve the Model Context Protocol over stdio
+  mcp [--profile <name>]... [--keep-alive] [--allow-write] [--root <dir>]
+                              Serve the Model Context Protocol over stdio
+  mcp bundle [--out <file>]   Write a connector bundle (.mcpb) for Claude Desktop
 
 Build options
   --venue <id>                Target an existing venue instead of the spec venue
@@ -69,7 +71,15 @@ Build options
   --force-delete              Permit removing seats that are already sold
 
 MCP options
+  --profile <name>            Repeat it, or separate names with commas, to serve
+                              several stored profiles from one server
+  --keep-alive                Renew the stored sessions in the background while
+                              the server runs
   --allow-write               Expose the build tool; read-only without it
+  --root <dir>                Directory that spec and underlay files are read from
+                              (default: the working directory)
+  --out <file>                Where "mcp bundle" writes the bundle
+                              (default: seatmap-editor-<version>.mcpb)
 
 Section placement
   ${SECTION_LAYOUT_GUIDANCE.replaceAll('\n', '\n  ')}
@@ -86,9 +96,9 @@ Global options
   -V, --version               Print the installed version
 
 Environment
-  SEATMAP_API_URL             Default base URL
+  SEATMAP_API_URL             Base URL, overrides the one the profile stores
   SEATMAP_PROFILE             Default profile name
-  SEATMAP_TOKEN               Bearer token, overrides the stored one
+  SEATMAP_TOKEN               Bearer token, used instead of a stored session
   SEATMAP_EMAIL               Non-interactive login email
   SEATMAP_PASSWORD            Non-interactive login password
   SEATMAP_CLI_CONFIG          Config file path

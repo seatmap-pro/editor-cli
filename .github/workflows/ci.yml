@@ -50,3 +50,16 @@ jobs:
 
       - name: Smoke the built binary
         run: node bin/seatmap.mjs help
+
+      - name: Build and test the Claude Desktop bundle
+        run: |
+          node bin/seatmap.mjs mcp bundle --out "$RUNNER_TEMP/seatmap-editor-ci.mcpb"
+          unzip -t "$RUNNER_TEMP/seatmap-editor-ci.mcpb"
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.node == '24'
+        with:
+          name: connector-bundle
+          path: ${{ runner.temp }}/seatmap-editor-*.mcpb
+          if-no-files-found: error
+          retention-days: 7

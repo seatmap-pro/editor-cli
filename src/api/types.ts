@@ -6,11 +6,22 @@ export interface Page<T> {
   size?: number;
 }
 
+export interface UserOrganization {
+  id: number;
+  name: string;
+  role?: string;
+}
+
 export interface UserSummary {
   id?: number;
   email?: string;
   name?: string;
+  firstName?: string;
+  lastName?: string;
+  roles?: string[];
   organizationId?: number;
+  organizationName?: string;
+  organizations?: UserOrganization[];
 }
 
 export interface LoginResponse {

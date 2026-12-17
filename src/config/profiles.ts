@@ -60,16 +60,14 @@ export function readConfig(): ConfigFile {
 export function writeConfig(config: ConfigFile): void {
   const path = configPath();
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
   renameSync(tmp, path);
 }
 
 export function resolveProfileName(explicit?: string): string {
   if (explicit && explicit.length > 0) return explicit;
-  const fromEnv = process.env.SEATMAP_PROFILE;
-  if (fromEnv && fromEnv.length > 0) return fromEnv;
-  return readConfig().current ?? DEFAULT_PROFILE;
+  return environmentValue('SEATMAP_PROFILE') ?? readConfig().current ?? DEFAULT_PROFILE;
 }
 
 export function getProfile(name: string): Profile | undefined {
@@ -114,12 +112,20 @@ export function normalizeBaseUrl(raw: string): string {
   return withScheme.replace(/\/+$/, '');
 }
 
+export type TargetOverride = 'token' | 'url';
+
 export interface ResolvedTarget {
   profileName: string;
   baseUrl: string;
   token: string | undefined;
   refreshToken: string | undefined;
   orgId: number | undefined;
+  override?: TargetOverride;
+}
+
+export function environmentValue(name: string): string | undefined {
+  const value = process.env[name]?.trim();
+  return value === undefined || value.length === 0 ? undefined : value;
 }
 
 export function resolveTarget(options: {
@@ -131,16 +137,20 @@ export function resolveTarget(options: {
   const profile = getProfile(profileName);
 
   const baseUrl = normalizeBaseUrl(
-    options.url ?? process.env.SEATMAP_API_URL ?? profile?.baseUrl ?? DEFAULT_BASE_URL,
+    options.url ?? environmentValue('SEATMAP_API_URL') ?? profile?.baseUrl ?? DEFAULT_BASE_URL,
   );
+  const ownProfile =
+    profile !== undefined && normalizeBaseUrl(profile.baseUrl) === baseUrl ? profile : undefined;
+  const target = { profileName, baseUrl, orgId: options.org ?? ownProfile?.orgId };
 
-  const envToken = process.env.SEATMAP_TOKEN;
-
+  const token = environmentValue('SEATMAP_TOKEN');
+  if (token !== undefined) {
+    return { ...target, token, refreshToken: undefined, override: 'token' };
+  }
   return {
-    profileName,
-    baseUrl,
-    token: envToken && envToken.length > 0 ? envToken : profile?.token,
-    refreshToken: profile?.refreshToken,
-    orgId: options.org ?? profile?.orgId,
+    ...target,
+    token: ownProfile?.token,
+    refreshToken: ownProfile?.refreshToken,
+    override: profile === ownProfile ? undefined : 'url',
   };
 }

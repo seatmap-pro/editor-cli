@@ -1,11 +1,15 @@
+import { ApiClient } from '../api/client.js';
 import { UsageError } from '../cli/errors.js';
 import { prompt } from '../cli/confirm.js';
 import { stringOption } from '../cli/args.js';
 import { dim, emitJson, info, isJsonMode, output, success } from '../cli/output.js';
 import { isProductionTarget } from '../config/guards.js';
 import {
+  DEFAULT_PROFILE,
   deleteProfile,
+  getProfile,
   listProfiles,
+  normalizeBaseUrl,
   readConfig,
   saveProfile,
   writeConfig,
@@ -16,6 +20,13 @@ const LOGIN_OPTIONS = {
   email: { type: 'string' as const },
   password: { type: 'string' as const },
 };
+
+function otherCurrentProfile(name: string): string | undefined {
+  const config = readConfig();
+  const current = config.current ?? DEFAULT_PROFILE;
+  if (current === name) return undefined;
+  return config.profiles[current] === undefined ? undefined : current;
+}
 
 export async function loginCommand(argv: readonly string[]): Promise<void> {
   const context = createContext(argv, LOGIN_OPTIONS);
@@ -34,44 +45,65 @@ export async function loginCommand(argv: readonly string[]): Promise<void> {
 
   const response = await context.client.login(email, password);
 
-  saveProfile(context.target.profileName, {
-    baseUrl: context.target.baseUrl,
-    token: response.token,
-    refreshToken: response.refreshToken,
-    orgId: context.target.orgId,
-    user: {
-      id: response.user?.id,
-      email: response.user?.email,
-      name: response.user?.name,
+  const name = context.target.profileName;
+  const production = isProductionTarget(context.target.baseUrl);
+  const keptCurrent = production ? otherCurrentProfile(name) : undefined;
+
+  saveProfile(
+    name,
+    {
+      baseUrl: context.target.baseUrl,
+      token: response.token,
+      refreshToken: response.refreshToken,
+      orgId: context.target.orgId,
+      user: {
+        id: response.user?.id,
+        email: response.user?.email,
+        name: response.user?.name,
+      },
     },
-  });
+    keptCurrent === undefined,
+  );
 
   if (isJsonMode()) {
     emitJson({
-      profile: context.target.profileName,
+      profile: name,
       baseUrl: context.target.baseUrl,
       user: response.user,
+      currentProfile: keptCurrent ?? name,
     });
     return;
   }
 
   success(
-    `Logged in to ${context.target.baseUrl} as ${response.user?.email ?? email} (profile "${context.target.profileName}")`,
+    `Logged in to ${context.target.baseUrl} as ${response.user?.email ?? email} (profile "${name}")`,
   );
-  if (isProductionTarget(context.target.baseUrl)) {
+  if (production) {
     info(dim('This profile points at a production host. Mutations will require --force.'));
+  }
+  if (keptCurrent !== undefined) {
+    info(
+      dim(
+        `The current profile is still "${keptCurrent}". Pass --profile ${name} to a command, or run "seatmap profiles use ${name}", to work with this one.`,
+      ),
+    );
   }
 }
 
 export async function logoutCommand(argv: readonly string[]): Promise<void> {
-  const context = createContext(argv);
-  await context.client.logout();
-  const removed = deleteProfile(context.target.profileName);
-  if (removed) {
-    success(`Removed profile "${context.target.profileName}"`);
-  } else {
-    info(`No stored profile named "${context.target.profileName}"`);
+  const name = createContext(argv).target.profileName;
+  const stored = getProfile(name);
+  if (stored === undefined) {
+    info(`No stored profile named "${name}"`);
+    return;
   }
+
+  await new ApiClient({
+    baseUrl: normalizeBaseUrl(stored.baseUrl),
+    refreshToken: stored.refreshToken,
+  }).logout();
+  deleteProfile(name);
+  success(`Removed profile "${name}"`);
 }
 
 export async function whoamiCommand(argv: readonly string[]): Promise<void> {

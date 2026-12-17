@@ -12,5 +12,6 @@ coverage/
 
 .DS_Store
 *.log
+*.mcpb
 
 !bin/

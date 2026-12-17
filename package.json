@@ -1,6 +1,6 @@
 {
   "name": "@seatmap.pro/editor-cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Command-line client and Model Context Protocol server for the Seatmap.pro editor service",
   "license": "MIT",
   "author": {
@@ -24,6 +24,7 @@
     "cli",
     "mcp",
     "model-context-protocol",
+    "claude",
     "typescript"
   ],
   "type": "module",
@@ -38,6 +39,7 @@
     "bin",
     "dist",
     "examples",
+    "assets/connector-icon.png",
     "CONTRIBUTING.md",
     "SECURITY.md"
   ],

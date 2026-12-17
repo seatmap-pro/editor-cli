@@ -1,27 +1,41 @@
 import { isAbsolute, resolve as resolvePath } from 'node:path';
-import type { ApiClient } from '../api/client.js';
 import { isEmpty, resolveSchema, resolveVenue, seatmapSize } from '../api/resolve.js';
 import type { EventDTO, Page, SchemaDTO, SeatmapDTO, VenueDTO } from '../api/types.js';
 import { assertMutationAllowed, isProductionTarget } from '../config/guards.js';
-import { CliError } from '../cli/errors.js';
-import type { ResolvedTarget } from '../config/profiles.js';
+import { overrideHint, signInCommand } from '../config/signIn.js';
+import { AuthError, CliError, RefusedError, describeError } from '../cli/errors.js';
 import { compileSpec } from '../schema/compile.js';
 import { loadUnderlay, readSpecFile, STDIN_PATH } from '../schema/load.js';
 import { parseSpec } from '../schema/spec.js';
 import { BUILD_PLACEMENT_GUIDANCE } from '../schema/layoutGuidance.js';
 import type { BuildSpec } from '../schema/spec.js';
+import { listOrganizations } from './organizations.js';
 import { INVALID_PARAMS, RpcError } from './protocol.js';
+import { describeSlots, missingProfile, requestedSlot } from './sessions.js';
+import type { McpSession, ProfileSlot } from './sessions.js';
+import {
+  optionalBoolean,
+  optionalId,
+  optionalString,
+  pageIndex,
+  pageSize,
+  present,
+  requireId,
+} from './toolArgs.js';
 
 export interface McpContext {
-  client: ApiClient;
-  target: ResolvedTarget;
+  slots: readonly ProfileSlot[];
   allowWrite: boolean;
-  cwd: string;
+  keepAlive: boolean;
+  root: string | undefined;
 }
+
+export interface SessionContext extends McpContext, McpSession {}
 
 export interface JsonSchemaProperty {
   type: string;
   description: string;
+  enum?: string[];
 }
 
 export interface ToolInputSchema {
@@ -30,78 +44,26 @@ export interface ToolInputSchema {
   required?: string[];
 }
 
-export interface ToolDefinition {
+interface ToolBase {
   name: string;
   title: string;
   description: string;
   inputSchema: ToolInputSchema;
   mutating: boolean;
+}
+
+export interface SessionTool extends ToolBase {
+  profile: 'required';
   authOptional?: boolean;
+  run: (args: Record<string, unknown>, context: SessionContext) => Promise<unknown>;
+}
+
+export interface ServerTool extends ToolBase {
+  profile: 'optional' | 'unused';
   run: (args: Record<string, unknown>, context: McpContext) => Promise<unknown>;
 }
 
-function present(args: Record<string, unknown>, name: string): boolean {
-  const value = args[name];
-  return value !== undefined && value !== null;
-}
-
-function optionalString(args: Record<string, unknown>, name: string): string | undefined {
-  if (!present(args, name)) return undefined;
-  const value = args[name];
-  if (typeof value !== 'string') {
-    throw new RpcError(INVALID_PARAMS, `"${name}" must be a string`);
-  }
-  if (value.length === 0) {
-    throw new RpcError(INVALID_PARAMS, `"${name}" must not be empty; omit it instead`);
-  }
-  return value;
-}
-
-function optionalInteger(args: Record<string, unknown>, name: string): number | undefined {
-  if (!present(args, name)) return undefined;
-  const value = args[name];
-  if (typeof value !== 'number' || !Number.isInteger(value)) {
-    throw new RpcError(INVALID_PARAMS, `"${name}" must be a whole number`);
-  }
-  return value;
-}
-
-function requireId(args: Record<string, unknown>, name: string): number {
-  const value = optionalInteger(args, name);
-  if (value === undefined) throw new RpcError(INVALID_PARAMS, `"${name}" is required`);
-  if (value <= 0) throw new RpcError(INVALID_PARAMS, `"${name}" must be a positive id`);
-  return value;
-}
-
-function optionalId(args: Record<string, unknown>, name: string): number | undefined {
-  const value = optionalInteger(args, name);
-  if (value === undefined) return undefined;
-  if (value <= 0) throw new RpcError(INVALID_PARAMS, `"${name}" must be a positive id`);
-  return value;
-}
-
-function pageSize(args: Record<string, unknown>, fallback: number): number {
-  const value = optionalInteger(args, 'limit');
-  if (value === undefined) return fallback;
-  if (value < 1) throw new RpcError(INVALID_PARAMS, '"limit" must be at least 1');
-  return value;
-}
-
-function pageIndex(args: Record<string, unknown>): number {
-  const value = optionalInteger(args, 'page');
-  if (value === undefined) return 0;
-  if (value < 0) throw new RpcError(INVALID_PARAMS, '"page" must not be negative');
-  return value;
-}
-
-function optionalBoolean(args: Record<string, unknown>, name: string): boolean {
-  if (!present(args, name)) return false;
-  const value = args[name];
-  if (typeof value !== 'boolean') {
-    throw new RpcError(INVALID_PARAMS, `"${name}" must be a boolean`);
-  }
-  return value;
-}
+export type ToolDefinition = SessionTool | ServerTool;
 
 async function resolveSpec(
   args: Record<string, unknown>,
@@ -117,13 +79,12 @@ async function resolveSpec(
     throw new RpcError(INVALID_PARAMS, 'Pass one of "spec" or "path"');
   }
 
-  const root = context.cwd;
-
   if (hasPath) {
     const path = optionalString(args, 'path') as string;
     if (path === STDIN_PATH) {
       throw new RpcError(INVALID_PARAMS, 'stdin is the MCP transport and cannot carry a spec');
     }
+    const root = fileRoot(context, 'a spec "path"');
     const absolute = isAbsolute(path) ? path : resolvePath(root, path);
     const raw = await readSpecFile(absolute, { containWithin: root });
     return {
@@ -132,13 +93,70 @@ async function resolveSpec(
     };
   }
 
+  const spec = parseSpec(args['spec']);
+  if (spec.underlay?.file === undefined) return { spec, source: 'inline' };
+
+  const root = fileRoot(context, 'an underlay "file"');
   return {
-    spec: loadUnderlay(parseSpec(args['spec']), 'inline', {
-      baseDir: root,
-      containWithin: root,
-    }),
+    spec: loadUnderlay(spec, 'inline', { baseDir: root, containWithin: root }),
     source: 'inline',
   };
+}
+
+function fileRoot(context: McpContext, what: string): string {
+  if (context.root === undefined) {
+    throw new RefusedError(
+      `This server has no directory to read files from, so ${what} is unavailable.`,
+      'Pass the spec inline as "spec", with any artwork in "underlay.svg", or give the server a directory to read from.',
+    );
+  }
+  return context.root;
+}
+
+async function describeSession(
+  slot: ProfileSlot,
+  context: McpContext,
+): Promise<Record<string, unknown>> {
+  const session = slot.session();
+  if (session === undefined) {
+    return {
+      profile: slot.name,
+      baseUrl: null,
+      orgId: null,
+      production: null,
+      authenticated: false,
+      writesEnabled: context.allowWrite,
+      user: null,
+      problem: missingProfile(slot.name),
+      signIn: signInCommand(slot.name, undefined),
+    };
+  }
+
+  const { client, target } = session;
+  const report = {
+    profile: target.profileName,
+    baseUrl: target.baseUrl,
+    orgId: target.orgId ?? null,
+    production: isProductionTarget(target.baseUrl),
+    authenticated: client.hasSession(),
+    writesEnabled: context.allowWrite,
+  };
+  const signIn = overrideHint(target) ?? signInCommand(target.profileName, target.baseUrl);
+  if (!report.authenticated) return { ...report, user: null, signIn };
+
+  try {
+    const response = await client.currentUser();
+    const expiresAt = client.sessionExpiresAt();
+    return {
+      ...report,
+      user: response.user ?? null,
+      sessionExpiresAt: expiresAt === undefined ? null : new Date(expiresAt).toISOString(),
+      keptAlive: context.keepAlive && client.freshestRefreshToken() !== undefined,
+    };
+  } catch (error) {
+    const failed = { ...report, user: null, problem: describeError(error) };
+    return error instanceof AuthError ? { ...failed, authenticated: false, signIn } : failed;
+  }
 }
 
 function summarizeSpec(spec: BuildSpec): Record<string, unknown> {
@@ -170,7 +188,7 @@ const SPEC_PROPERTIES: Record<string, JsonSchemaProperty> = {
   path: {
     type: 'string',
     description:
-      'Path to a JSON spec file, absolute or relative to the working directory the server was started in. JavaScript module specs are rejected here.',
+      'Path to a JSON spec file, absolute or relative to the directory the server reads files from: the one it was started in, unless it was given another. JavaScript module specs are rejected here.',
   },
 };
 
@@ -200,22 +218,20 @@ export const TOOLS: readonly ToolDefinition[] = [
     name: 'seatmap_session',
     title: 'Describe the session',
     description:
-      'Report which editor instance this server talks to, which stored profile it uses, whether that target counts as production, and whether write tools are enabled.',
+      'Report each editor instance this server talks to: the stored profile behind it, whether it counts as production, whether it is signed in and until when, and whether write tools are enabled. A profile that is not signed in comes with the command that signs it in.',
     inputSchema: { type: 'object', properties: {} },
     mutating: false,
-    authOptional: true,
-    run: async (_args, context) => {
-      const session = {
-        profile: context.target.profileName,
-        baseUrl: context.target.baseUrl,
-        orgId: context.target.orgId ?? null,
-        production: isProductionTarget(context.target.baseUrl),
-        authenticated: context.target.token !== undefined,
-        writesEnabled: context.allowWrite,
+    profile: 'optional',
+    run: async (args, context) => {
+      const requested = requestedSlot(args, context.slots);
+      if (requested !== undefined) return describeSession(requested, context);
+
+      const [only, ...others] = context.slots;
+      if (only !== undefined && others.length === 0) return describeSession(only, context);
+
+      return {
+        profiles: await Promise.all(context.slots.map((slot) => describeSession(slot, context))),
       };
-      if (context.target.token === undefined) return { ...session, user: null };
-      const response = await context.client.currentUser();
-      return { ...session, user: response.user ?? null };
     },
   },
   {
@@ -224,6 +240,7 @@ export const TOOLS: readonly ToolDefinition[] = [
     description: 'List the venues visible to the current session, newest page first.',
     inputSchema: { type: 'object', properties: PAGE_PROPERTIES },
     mutating: false,
+    profile: 'required',
     run: async (args, context) => {
       const page = await context.client.getJson<Page<VenueDTO>>('/api/venues/', {
         query: {
@@ -249,6 +266,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['venueId'],
     },
     mutating: false,
+    profile: 'required',
     run: async (args, context) => {
       const venueId = requireId(args, 'venueId');
       const page = await context.client.getJson<Page<SchemaDTO>>(
@@ -276,6 +294,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['venueId', 'schemaId'],
     },
     mutating: false,
+    profile: 'required',
     run: async (args, context) => {
       const venueId = requireId(args, 'venueId');
       const schemaId = requireId(args, 'schemaId');
@@ -293,6 +312,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       required: ['schemaId'],
     },
     mutating: false,
+    profile: 'required',
     run: async (args, context) => {
       const schemaId = requireId(args, 'schemaId');
       const seatmap = await context.client.getJson<SeatmapDTO>(`/api/seatmap/${schemaId}/`);
@@ -325,6 +345,7 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
     },
     mutating: false,
+    profile: 'required',
     run: async (args, context) => {
       const page = await context.client.getJson<Page<EventDTO>>('/api/events', {
         query: {
@@ -339,12 +360,28 @@ export const TOOLS: readonly ToolDefinition[] = [
     },
   },
   {
+    name: 'seatmap_list_organizations',
+    title: 'List organizations',
+    description:
+      'Page through the organizations of the instance with their tenant and their venue, schema and user counts. Needs a user that holds ROLE_SUPER_ADMIN.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...PAGE_PROPERTIES,
+        tenantId: { type: 'number', description: 'Only organizations of this tenant.' },
+      },
+    },
+    mutating: false,
+    profile: 'required',
+    run: (args, context) => listOrganizations(args, context),
+  },
+  {
     name: 'seatmap_validate_spec',
     title: 'Validate and compile a spec',
     description: `Validate a build spec and compile it to a seatmap payload without contacting the editor service. Returns per-section row and seat counts. ${BUILD_PLACEMENT_GUIDANCE}`,
     inputSchema: { type: 'object', properties: SPEC_PROPERTIES },
     mutating: false,
-    authOptional: true,
+    profile: 'unused',
     run: async (args, context) => {
       const { spec, source } = await resolveSpec(args, context);
       return { source, ...summarizeSpec(spec) };
@@ -353,7 +390,7 @@ export const TOOLS: readonly ToolDefinition[] = [
   {
     name: 'seatmap_build',
     title: 'Build a schema from a spec',
-    description: `Compile a build spec and push it to the editor service, creating the venue and schema when they do not exist. Requires the server to be started with --allow-write, and always refuses a production target. ${BUILD_PLACEMENT_GUIDANCE}`,
+    description: `Compile a build spec and push it to the editor service, creating the venue and schema when they do not exist. Listed only when the operator has turned writes on, and always refuses a production target. ${BUILD_PLACEMENT_GUIDANCE}`,
     inputSchema: {
       type: 'object',
       properties: {
@@ -371,23 +408,26 @@ export const TOOLS: readonly ToolDefinition[] = [
       },
     },
     mutating: true,
+    profile: 'required',
     authOptional: true,
     run: async (args, context) => {
       const { spec, source } = await resolveSpec(args, context);
+      const dryRun = optionalBoolean(args, 'dryRun');
+      const explicitVenue = optionalId(args, 'venueId');
+      const explicitSchema = optionalId(args, 'schemaId');
+      const schemaName = optionalString(args, 'name');
 
-      if (optionalBoolean(args, 'dryRun')) {
-        return { source, applied: false, ...summarizeSpec(spec) };
-      }
+      if (dryRun) return { source, applied: false, ...summarizeSpec(spec) };
 
       context.client.requireAuth();
       assertMutationAllowed({
         baseUrl: context.target.baseUrl,
         action: `build schema "${spec.schema.name}"`,
         force: false,
+        hint: 'This server never writes to a production host.',
       });
 
       const compiled = compileSpec(spec);
-      const explicitSchema = optionalId(args, 'schemaId');
 
       if (explicitSchema !== undefined) {
         const existing = await seatmapSize(context.client, explicitSchema);
@@ -409,17 +449,17 @@ export const TOOLS: readonly ToolDefinition[] = [
           ? await resolveVenue(
               context.client,
               spec,
-              optionalId(args, 'venueId'),
+              explicitVenue,
               'Pass "venueId", or give the spec a "venue" block.',
             )
-          : { id: optionalId(args, 'venueId'), created: false };
+          : { id: explicitVenue, created: false };
 
       const schema = await resolveSchema(
         context.client,
         spec,
         venue.id ?? 0,
         explicitSchema,
-        optionalString(args, 'name'),
+        schemaName,
       );
 
       await context.client.putJson<SeatmapDTO>(`/api/seatmap/${schema.id}/`, compiled.seatmap);
@@ -437,6 +477,35 @@ export const TOOLS: readonly ToolDefinition[] = [
   },
 ];
 
+function profileProperty(tool: ToolDefinition, slots: readonly ProfileSlot[]): JsonSchemaProperty {
+  const served = describeSlots(slots);
+  return {
+    type: 'string',
+    enum: slots.map((slot) => slot.name),
+    description:
+      tool.profile === 'optional'
+        ? `Report only this profile. Omit it to report every profile the server is connected to: ${served}.`
+        : `Stored profile, and so editor instance, to act on: ${served}. Never guess it; ask the user which environment they mean when it is not clear.`,
+  };
+}
+
+export function listedInputSchema(
+  tool: ToolDefinition,
+  slots: readonly ProfileSlot[],
+): ToolInputSchema {
+  if (slots.length < 2 || tool.profile === 'unused') return tool.inputSchema;
+
+  const required = [
+    ...(tool.profile === 'required' ? ['profile'] : []),
+    ...(tool.inputSchema.required ?? []),
+  ];
+  return {
+    type: 'object',
+    properties: { profile: profileProperty(tool, slots), ...tool.inputSchema.properties },
+    ...(required.length > 0 ? { required } : {}),
+  };
+}
+
 export function availableTools(allowWrite: boolean): readonly ToolDefinition[] {
   return allowWrite ? TOOLS : TOOLS.filter((tool) => !tool.mutating);
 }
@@ -447,7 +516,7 @@ export function findTool(name: string, allowWrite: boolean): ToolDefinition {
   if (tool.mutating && !allowWrite) {
     throw new RpcError(
       INVALID_PARAMS,
-      `"${name}" writes to the editor service and this server was started read-only. Restart it with --allow-write.`,
+      `"${name}" writes to the editor service and this server is read-only. Writes are the operator's to turn on: --allow-write on the command line, or "Allow builds" in the connector's settings.`,
     );
   }
   return tool;

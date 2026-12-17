@@ -6,11 +6,13 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
 
     steps:
       - uses: actions/checkout@v4
@@ -60,9 +62,37 @@ jobs:
       - name: Smoke the built binary
         run: node bin/seatmap.mjs --version
 
+      - name: Build the Claude Desktop bundle
+        run: |
+          bundle="$RUNNER_TEMP/seatmap-editor-${GITHUB_REF_NAME#v}.mcpb"
+          node bin/seatmap.mjs mcp bundle --out "$bundle"
+          unzip -t "$bundle"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: connector-bundle
+          path: ${{ runner.temp }}/seatmap-editor-*.mcpb
+          if-no-files-found: error
+
       - name: Publish to npm
         run: |
           case "$GITHUB_REF_NAME" in
             *-*) npm publish --access public --tag next ;;
             *) npm publish --access public ;;
           esac
+
+  attach-bundle:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: connector-bundle
+
+      - name: Attach the bundle to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" seatmap-editor-*.mcpb --repo "$GITHUB_REPOSITORY" --clobber

@@ -1,6 +1,6 @@
 # @seatmap.pro/editor-cli
 
-`seatmap` — a command-line client for the [Seatmap.pro](https://seatmap.pro) editor service. It builds seating schemas from a declarative spec file and pushes them through the same API the editor UI uses, and it can serve those operations to an AI assistant over the Model Context Protocol.
+`seatmap` — a command-line client for the [Seatmap.pro](https://seatmap.pro) editor service. It builds seating schemas from a declarative spec file and pushes them through the same API the editor UI uses, and it can serve those operations to an AI assistant over the Model Context Protocol, as a command or as a Claude Desktop extension.
 
 The point of the tool is `seatmap build`: describe a venue layout as JSON, and the CLI generates sections, rows and seats (row/seat numbering, coordinates, GUID linkage, view box) and saves them to a schema. Everything the editor canvas would have produced by hand, produced from a file instead.
 
@@ -28,7 +28,9 @@ To work on the CLI itself, see [CONTRIBUTING.md](CONTRIBUTING.md).
 seatmap login --url https://editor.example.com
 ```
 
-Credentials are prompted for (the password is masked) unless `--email`/`--password` or `SEATMAP_EMAIL`/`SEATMAP_PASSWORD` are supplied. The session is stored in `~/.config/seatmap/cli.json` with mode `0600`. Expired access tokens are refreshed automatically and written back.
+Credentials are prompted for (the password is masked) unless `--email`/`--password` or `SEATMAP_EMAIL`/`SEATMAP_PASSWORD` are supplied. The session is stored in `~/.config/seatmap/cli.json` with mode `0600`. Expired access tokens are refreshed automatically and written back. A session that goes unused for longer than the instance's refresh lifetime ends, and `seatmap login` starts a new one; a running MCP server can [keep it alive](#staying-signed-in).
+
+A stored session is used only for the instance it was created on. When `--url` or `SEATMAP_API_URL` names another one, sign in there under a profile of its own.
 
 Multiple environments live side by side as named profiles:
 
@@ -38,6 +40,8 @@ seatmap login --profile local --url http://localhost:8080
 seatmap profiles
 seatmap profiles use dev
 ```
+
+Signing in makes that profile the current one, the target of every command that names no profile. A sign-in to a [production host](#safety) is the exception: it leaves another current profile in place, so commands and scripts that rely on the current profile never move to production on their own. `seatmap profiles use <name>` switches explicitly.
 
 ## Build a schema
 
@@ -477,13 +481,13 @@ run for several minutes; the copy request is sent over Node's http client rather
 
 ## Model Context Protocol server
 
-`seatmap mcp` serves the CLI's operations to an MCP client over stdio, so an assistant can inspect venues, schemas and events, and validate a build spec before anyone writes anything.
+`seatmap mcp` serves the CLI's operations to an MCP client over stdio, so an assistant can inspect organizations, venues, schemas and events, and validate a build spec before anyone writes anything. The same server is packaged as a [Claude Desktop extension](#claude-desktop).
 
 ```bash
 seatmap mcp
 ```
 
-It speaks JSON-RPC 2.0 on stdin and stdout and implements `initialize`, `tools/list` and `tools/call`. Nothing else is written to stdout, so the stream stays clean for the client; warnings go to stderr.
+It speaks JSON-RPC 2.0 on stdin and stdout and implements `initialize`, `ping`, `tools/list` and `tools/call`. Nothing else is written to stdout, so the stream stays clean for the client; warnings go to stderr.
 
 Register it by pointing an MCP client at the installed binary:
 
@@ -498,30 +502,99 @@ Register it by pointing an MCP client at the installed binary:
 }
 ```
 
-The server resolves its target and credentials from the profile at startup, exactly like any other command, so `--url`, `--profile` and `--org` work here too.
+The server takes its target and credentials from the stored profile and reads the profile again on every call. Signing in again, or pointing the profile at another instance, takes effect without restarting the server or the client. `--url` and `--org` work here too; with either of them, or with `SEATMAP_API_URL` or `SEATMAP_TOKEN` set, the target is fixed when the server starts instead.
+
+### Several instances at once
+
+One server can serve several stored profiles, so a single connection reaches a staging and a production instance side by side:
+
+```bash
+seatmap login --profile staging --url https://editor.staging.example.com
+seatmap login --profile live --url https://editor.example.com
+seatmap mcp --profile staging --profile live
+```
+
+`--profile staging,live` means the same. Every tool that talks to an editor then takes a required `profile` argument, and the server tells the assistant to ask which environment is meant rather than guess. There is no default instance, each call uses only the credentials of the profile it names, and `seatmap_session` without a `profile` reports them all.
+
+`--url`, `--org`, `SEATMAP_API_URL` and `SEATMAP_TOKEN` each name a single target, so the server refuses to start with one of them and several profiles. A profile that is named but not stored yet does not stop the server: its tools answer with the `seatmap login` command that creates it.
+
+### Staying signed in
+
+A stored session lasts as long as the instance's refresh lifetime, counted from the last time it was renewed; a few hours is typical. Using a session that is still alive renews it, but a session left idle for longer than that ends, and the next call says so.
+
+```bash
+seatmap mcp --profile staging,live --keep-alive
+```
+
+With `--keep-alive` the server checks once a minute and renews each session when a quarter of its lifetime has passed. The renewed tokens are written to the profile, so the `seatmap` command and any other server reading the same profile store stay signed in as well. An instance that does not answer within 15 seconds is tried again at the next check and does not hold up the others.
+
+A token in `SEATMAP_TOKEN` cannot be renewed; it lasts until it expires.
+
+The server can only renew a session while it runs. A session still ends when:
+
+- the server is not running, or the computer sleeps, for longer than the refresh lifetime;
+- the account signs out. `seatmap logout`, and signing out of the editor in a browser, end every session of that account.
+
+The server never handles a password and has no tool that takes one. When a session has ended, the failing tool names the command that restores it, for example `seatmap login --profile live --url https://editor.example.com`. Run it in a terminal and repeat the request: the server picks the new session up without a restart. `seatmap_session` shows until when each session lasts and whether the server renews it.
+
+### Claude Desktop
+
+The server also comes as a Claude Desktop extension, a `.mcpb` bundle with the same tools and the same limits.
+
+1. Sign in from a terminal, one profile per instance, as shown above. Without a global install, `npx @seatmap.pro/editor-cli login --profile live --url https://editor.example.com` does the same.
+2. Download `seatmap-editor-<version>.mcpb` from the [latest release](https://github.com/seatmap-pro/editor-cli/releases/latest), or write it from an installed CLI:
+
+   ```bash
+   seatmap mcp bundle
+   ```
+
+3. Open the file with Claude Desktop and review its settings before installing.
+
+| Setting        | Default | Meaning                                                                              |
+| -------------- | ------- | ------------------------------------------------------------------------------------ |
+| Profiles       | empty   | Stored profiles to connect, separated by commas. Empty means the current profile     |
+| Stay signed in | on      | `--keep-alive`                                                                       |
+| Allow builds   | off     | `--allow-write`                                                                      |
+| Spec folder    | empty   | `--root`: where spec and underlay files are read from. Empty means inline specs only |
+
+The bundle holds the compiled CLI and its documentation, and has no dependencies to install. It reads the same profile store as the `seatmap` command; a tool that cannot find a profile names the file it looked in.
+
+### Claude Code
+
+```bash
+claude mcp add seatmap -- seatmap mcp --profile staging,live --keep-alive
+```
+
+[examples/mcp-client-config.json](examples/mcp-client-config.json) holds the same registrations for clients that read a JSON file.
 
 ### Tools
 
-| Tool                     | Writes | Purpose                                                                |
-| ------------------------ | ------ | ---------------------------------------------------------------------- |
-| `seatmap_session`        | no     | Which instance and profile, whether it counts as production            |
-| `seatmap_list_venues`    | no     | Page through venues                                                    |
-| `seatmap_list_schemas`   | no     | Schemas belonging to one venue                                         |
-| `seatmap_get_schema`     | no     | Metadata for one schema                                                |
-| `seatmap_schema_summary` | no     | Section, row, seat and shape counts for a persisted seatmap            |
-| `seatmap_list_events`    | no     | Page through events                                                    |
-| `seatmap_validate_spec`  | no     | Compile a spec offline and report per-section counts                   |
-| `seatmap_build`          | yes    | Compile a spec and push it, creating the venue and schema if necessary |
+| Tool                         | Writes | Purpose                                                                |
+| ---------------------------- | ------ | ---------------------------------------------------------------------- |
+| `seatmap_session`            | no     | Each instance and profile: production, signed in as whom, until when   |
+| `seatmap_list_venues`        | no     | Page through venues                                                    |
+| `seatmap_list_schemas`       | no     | Schemas belonging to one venue                                         |
+| `seatmap_get_schema`         | no     | Metadata for one schema                                                |
+| `seatmap_schema_summary`     | no     | Section, row, seat and shape counts for a persisted seatmap            |
+| `seatmap_list_events`        | no     | Page through events                                                    |
+| `seatmap_list_organizations` | no     | Page through organizations with their tenant and counts                |
+| `seatmap_validate_spec`      | no     | Compile a spec offline and report per-section counts                   |
+| `seatmap_build`              | yes    | Compile a spec and push it, creating the venue and schema if necessary |
 
 `seatmap_schema_summary` returns counts rather than the seatmap itself, which runs to megabytes on a large venue.
+
+`seatmap_list_organizations` needs a user that holds `ROLE_SUPER_ADMIN`, as `seatmap orgs list` does, and says so when the instance refuses. It returns each organization's id, name, type, tenant, venue, schema and user counts, library publisher flag and last activity date. Keys, tokens and settings are never part of its answer.
 
 ### What the server will not do
 
 - **Write without being asked.** `seatmap_build` is absent from `tools/list` and refused by `tools/call` unless the server was started with `--allow-write`.
 - **Touch production.** A build against a production host is refused outright; there is no protocol equivalent of `--force`.
 - **Overwrite a seatmap.** Building into a schema that already holds one is refused. The service matches rows and seats by numeric id, so a second build would duplicate them rather than replace them, and duplicate rows cannot be deleted afterwards. Build into a new schema, or use `seatmap build --schema <id> --replace` from a terminal where a human confirms it.
-- **Read outside its working directory.** Spec and underlay paths are resolved against the directory the server was started in. Their resolved filesystem locations must stay inside that directory, including when a path uses symbolic links.
+- **Read outside its file directory.** Spec and underlay paths are resolved against the directory the server was started in, or the one given with `--root`. Their resolved filesystem locations must stay inside that directory, including when a path uses symbolic links. The Claude Desktop bundle has no such directory until its Spec folder is set, and takes inline specs only until then.
 - **Run a JavaScript spec.** `seatmap build` accepts a module spec; the MCP path takes JSON only, because here the client chooses the path rather than the operator.
+- **Take a password.** Signing in happens in a terminal. No tool accepts credentials, and the server tells the assistant never to ask for them.
+- **Hand over a secret.** API tokens, private keys and passwords are left out of every answer. `seatmap_session` names the signed-in account, its roles and its organizations, and nothing that could sign in as any of them.
+- **Choose an instance for you.** When several profiles are served, a call that names none is refused.
 
 Every tool except `seatmap_session`, `seatmap_validate_spec` and a dry-run build needs a stored session, and says so plainly rather than passing an unauthenticated request to the API.
 
@@ -531,7 +604,7 @@ Every tool except `seatmap_session`, `seatmap_validate_spec` and a dry-run build
 seatmap mcp --allow-write
 ```
 
-That is the only switch. The production and overwrite refusals above still apply, on the reasoning that a guard a model can talk its way past is not a guard.
+That is the only switch; the Claude Desktop bundle shows it as Allow builds. It applies to every profile the server serves. The production and overwrite refusals above still apply, on the reasoning that a guard a model can talk its way past is not a guard.
 
 ## Stability
 
@@ -549,14 +622,14 @@ Any host under `seatmap.pro` counts as production, and mutations against it are 
 
 ## Environment variables
 
-| Variable                             | Purpose                                |
-| ------------------------------------ | -------------------------------------- |
-| `SEATMAP_API_URL`                    | Default base URL                       |
-| `SEATMAP_PROFILE`                    | Default profile name                   |
-| `SEATMAP_TOKEN`                      | Bearer token, overrides the stored one |
-| `SEATMAP_EMAIL` / `SEATMAP_PASSWORD` | Non-interactive login                  |
-| `SEATMAP_CLI_CONFIG`                 | Config file path                       |
-| `SEATMAP_CLI_PRODUCTION_HOSTS`       | Extra production hosts                 |
+| Variable                             | Purpose                                                      |
+| ------------------------------------ | ------------------------------------------------------------ |
+| `SEATMAP_API_URL`                    | Base URL, overrides the one the profile stores               |
+| `SEATMAP_PROFILE`                    | Default profile name                                         |
+| `SEATMAP_TOKEN`                      | Bearer token, used instead of a stored session and not saved |
+| `SEATMAP_EMAIL` / `SEATMAP_PASSWORD` | Non-interactive login                                        |
+| `SEATMAP_CLI_CONFIG`                 | Config file path                                             |
+| `SEATMAP_CLI_PRODUCTION_HOSTS`       | Extra production hosts                                       |
 
 ## Exit codes
 

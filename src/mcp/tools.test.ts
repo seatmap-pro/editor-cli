@@ -5,8 +5,10 @@ import { join, resolve } from 'node:path';
 import type { ApiClient } from '../api/client.js';
 import { RefusedError } from '../cli/errors.js';
 import { RpcError } from './protocol.js';
+import { fixedSlot } from './sessions.js';
+import type { McpSession } from './sessions.js';
 import { availableTools, findTool, TOOLS } from './tools.js';
-import type { McpContext, ToolDefinition } from './tools.js';
+import type { SessionContext, ToolDefinition } from './tools.js';
 
 const SPEC = {
   schema: { name: 'Inline Hall' },
@@ -36,25 +38,29 @@ function stubClient(calls: ClientCall[], responses: Record<string, unknown> = {}
     getJson: async (path: string) => record('GET', path),
     postJson: async (path: string) => record('POST', path),
     putJson: async (path: string) => record('PUT', path),
-    currentUser: async () => ({ success: true, user: { email: 'ops@example.test' } }),
   } as unknown as ApiClient;
 }
 
 function contextFor(
   baseUrl: string,
-  options: { allowWrite?: boolean; client?: ApiClient; token?: string } = {},
-): McpContext {
-  return {
+  options: { allowWrite?: boolean; client?: ApiClient; root?: string | undefined } = {},
+): SessionContext {
+  const session: McpSession = {
     client: options.client ?? stubClient([]),
     target: {
       profileName: 'test',
       baseUrl,
-      token: options.token ?? 'token',
+      token: 'token',
       refreshToken: undefined,
       orgId: 4,
     },
+  };
+  return {
+    ...session,
+    slots: [fixedSlot(session)],
     allowWrite: options.allowWrite ?? false,
-    cwd: process.cwd(),
+    keepAlive: false,
+    root: 'root' in options ? options.root : process.cwd(),
   };
 }
 
@@ -294,6 +300,22 @@ describe('seatmap_build', () => {
     ).rejects.toThrow(/No venue specified/);
   });
 
+  it.each([{ name: '' }, { schemaId: 0 }, { venueId: 1.5 }])(
+    'refuses %j before it writes anything',
+    async (wrong) => {
+      const calls: ClientCall[] = [];
+      const spec = { ...SPEC, venue: { name: 'New Hall' } };
+
+      await expect(
+        tool('seatmap_build').run(
+          { spec, ...wrong },
+          contextFor('http://localhost:8080', { allowWrite: true, client: stubClient(calls) }),
+        ),
+      ).rejects.toThrow(RpcError);
+      expect(calls).toEqual([]);
+    },
+  );
+
   it('rejects a non-numeric venueId', async () => {
     await expect(
       tool('seatmap_build').run(
@@ -304,30 +326,41 @@ describe('seatmap_build', () => {
   });
 });
 
-describe('seatmap_session', () => {
-  it('reports the target, the production verdict and the write mode', async () => {
-    const result = (await tool('seatmap_session').run(
-      {},
-      contextFor('https://editor.seatmap.pro'),
-    )) as { production: boolean; writesEnabled: boolean; user: { email: string } | null };
-
-    expect(result.production).toBe(true);
-    expect(result.writesEnabled).toBe(false);
-    expect(result.user).toEqual({ email: 'ops@example.test' });
+describe('file root', () => {
+  it('refuses a spec path when the server has no directory to read from', async () => {
+    await expect(
+      tool('seatmap_validate_spec').run(
+        { path: 'examples/smoke.json' },
+        contextFor('http://localhost:8080', { root: undefined }),
+      ),
+    ).rejects.toThrow(/no directory to read files from/);
   });
 
-  it('skips the user lookup when no token is stored', async () => {
-    const calls: ClientCall[] = [];
-    const context = contextFor('http://localhost:8080', { client: stubClient(calls) });
-    context.target = { ...context.target, token: undefined };
+  it('refuses an underlay file when the server has no directory to read from', async () => {
+    await expect(
+      tool('seatmap_validate_spec').run(
+        { spec: { ...SPEC, underlay: { file: 'examples/floorplan.svg', width: 100 } } },
+        contextFor('http://localhost:8080', { root: undefined }),
+      ),
+    ).rejects.toThrow(RefusedError);
+  });
 
-    const result = (await tool('seatmap_session').run({}, context)) as {
-      authenticated: boolean;
-      user: unknown;
-    };
+  it('still compiles an inline spec without a directory', async () => {
+    const result = (await tool('seatmap_validate_spec').run(
+      { spec: SPEC },
+      contextFor('http://localhost:8080', { root: undefined }),
+    )) as { stats: { seats: number } };
 
-    expect(result.authenticated).toBe(false);
-    expect(result.user).toBeNull();
+    expect(result.stats.seats).toBe(12);
+  });
+
+  it('reads a spec from the directory it was given instead of the working directory', async () => {
+    const result = (await tool('seatmap_validate_spec').run(
+      { path: 'smoke.json' },
+      contextFor('http://localhost:8080', { root: resolve(process.cwd(), 'examples') }),
+    )) as { source: string };
+
+    expect(result.source).toBe(resolve(process.cwd(), 'examples/smoke.json'));
   });
 });
 

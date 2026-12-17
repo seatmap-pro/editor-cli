@@ -13,25 +13,48 @@ import {
   SUPPORTED_PROTOCOL_VERSIONS,
   createHandler,
 } from './server.js';
+import { fixedSlot } from './sessions.js';
+import type { McpSession, ProfileSlot } from './sessions.js';
 import type { McpContext } from './tools.js';
 
-function context(allowWrite: boolean): McpContext {
+function signedInClient(paths: string[] = []): ApiClient {
   return {
-    client: {
-      requireAuth: () => undefined,
-      getJson: async () => ({ content: [] }),
-      currentUser: async () => ({ success: true, user: { email: 'ops@example.test' } }),
-    } as unknown as ApiClient,
-    target: {
-      profileName: 'test',
-      baseUrl: 'http://localhost:8080',
-      token: 'token',
-      refreshToken: undefined,
-      orgId: undefined,
+    requireAuth: () => undefined,
+    hasSession: () => true,
+    sessionExpiresAt: () => undefined,
+    getJson: async (path: string) => {
+      paths.push(path);
+      return { content: [] };
     },
-    allowWrite,
-    cwd: process.cwd(),
-  };
+    currentUser: async () => ({ success: true, user: { email: 'ops@example.test' } }),
+  } as unknown as ApiClient;
+}
+
+function signedOutClient(baseUrl: string): ApiClient {
+  return {
+    requireAuth: () => {
+      throw new AuthError(`Not authenticated against ${baseUrl}.`);
+    },
+    hasSession: () => false,
+    sessionExpiresAt: () => undefined,
+    getJson: async () => ({ content: [] }),
+    currentUser: async () => ({ success: true }),
+  } as unknown as ApiClient;
+}
+
+function slot(profileName: string, baseUrl: string, client: ApiClient): ProfileSlot {
+  return fixedSlot({
+    client,
+    target: { profileName, baseUrl, token: 'token', refreshToken: undefined, orgId: undefined },
+  });
+}
+
+function serving(slots: readonly ProfileSlot[], allowWrite = false): McpContext {
+  return { slots, allowWrite, keepAlive: false, root: process.cwd() };
+}
+
+function context(allowWrite: boolean): McpContext {
+  return serving([slot('test', 'http://localhost:8080', signedInClient())], allowWrite);
 }
 
 function request(method: string, params: Record<string, unknown> = {}, id = 1): JsonRpcRequest {
@@ -177,6 +200,16 @@ describe('tools/call', () => {
     expect(result.content[0]?.text.length).toBeGreaterThan(0);
   });
 
+  it('reports a rejected argument inside the result, where the model reads it', async () => {
+    const response = await createHandler(context(false))(
+      request('tools/call', { name: 'seatmap_schema_summary', arguments: { schemaId: 'five' } }),
+    );
+
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toBe('"schemaId" must be a whole number');
+  });
+
   it('raises a protocol error for an unknown tool', async () => {
     const handler = createHandler(context(false));
     await expect(handler(request('tools/call', { name: 'nope' }))).rejects.toMatchObject({
@@ -210,18 +243,8 @@ describe('tools/call', () => {
 
 describe('authentication', () => {
   function tokenless(): McpContext {
-    const base = context(false);
-    return {
-      ...base,
-      client: {
-        requireAuth: () => {
-          throw new AuthError('Not authenticated against http://localhost:8080.');
-        },
-        getJson: async () => ({ content: [] }),
-        currentUser: async () => ({ success: true }),
-      } as unknown as ApiClient,
-      target: { ...base.target, token: undefined },
-    };
+    const baseUrl = 'http://localhost:8080';
+    return serving([slot('test', baseUrl, signedOutClient(baseUrl))]);
   }
 
   it('refuses a read tool without a session', async () => {
@@ -231,6 +254,88 @@ describe('authentication', () => {
     const result = resultOf<ToolCallResult>(response);
     expect(result.isError).toBe(true);
     expect(result.content[0]?.text).toMatch(/Not authenticated/);
+  });
+
+  it('names the command that signs the profile in', async () => {
+    const response = await createHandler(tokenless())(
+      request('tools/call', { name: 'seatmap_list_venues' }),
+    );
+    const text = resultOf<ToolCallResult>(response).content[0]?.text ?? '';
+    expect(text).toContain('seatmap login --profile test --url http://localhost:8080');
+    expect(text).toMatch(/without a restart/);
+  });
+
+  it.each([
+    ['token', 'SEATMAP_TOKEN'],
+    ['url', 'seatmap login --profile <name> --url http://localhost:8080'],
+  ] as const)('names another way out when the %s was overridden', async (override, wayOut) => {
+    const baseUrl = 'http://localhost:8080';
+    const target: McpSession['target'] = {
+      profileName: 'test',
+      baseUrl,
+      token: undefined,
+      refreshToken: undefined,
+      orgId: undefined,
+      override,
+    };
+    const response = await createHandler(
+      serving([fixedSlot({ client: signedOutClient(baseUrl), target })]),
+    )(request('tools/call', { name: 'seatmap_list_venues' }));
+
+    const text = resultOf<ToolCallResult>(response).content[0]?.text ?? '';
+    expect(text).toContain(wayOut);
+    expect(text).not.toContain('--profile test');
+    expect(text).not.toMatch(/without a restart/);
+  });
+
+  const HALL = {
+    schema: { name: 'Hall' },
+    sections: [{ name: 'A', type: 'grid', position: { x: 0, y: 0 }, rows: 2, seatsPerRow: 2 }],
+  };
+
+  it('compiles a dry-run build for a profile that is not stored', async () => {
+    const missing: ProfileSlot = { name: 'later', session: () => undefined };
+    const response = await createHandler(serving([missing], true))(
+      request('tools/call', { name: 'seatmap_build', arguments: { spec: HALL, dryRun: true } }),
+    );
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(false);
+    expect(JSON.parse(result.content[0]?.text ?? '{}')).toMatchObject({
+      applied: false,
+      stats: { seats: 4 },
+    });
+  });
+
+  it('refuses a real build for a profile that is not stored, with the sign-in command', async () => {
+    const missing: ProfileSlot = { name: 'later', session: () => undefined };
+    const response = await createHandler(serving([missing], true))(
+      request('tools/call', { name: 'seatmap_build', arguments: { spec: HALL, venueId: 1 } }),
+    );
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toMatch(/No stored profile named "later"/);
+    expect(result.content[0]?.text).toContain('seatmap login --profile later --url <editor url>');
+  });
+
+  it('names the sign-in command when a build finds the profile signed out', async () => {
+    const baseUrl = 'http://localhost:8080';
+    const response = await createHandler(
+      serving([slot('test', baseUrl, signedOutClient(baseUrl))], true),
+    )(request('tools/call', { name: 'seatmap_build', arguments: { spec: HALL, venueId: 1 } }));
+    const text = resultOf<ToolCallResult>(response).content[0]?.text ?? '';
+    expect(text).toMatch(/Not authenticated/);
+    expect(text).toContain('seatmap login --profile test --url http://localhost:8080');
+  });
+
+  it('reports a profile that is missing from the store as a tool failure', async () => {
+    const missing: ProfileSlot = { name: 'later', session: () => undefined };
+    const response = await createHandler(serving([missing]))(
+      request('tools/call', { name: 'seatmap_list_venues' }),
+    );
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toMatch(/No stored profile named "later"/);
+    expect(result.content[0]?.text).toContain('seatmap login --profile later --url <editor url>');
   });
 
   it('still answers the session tool without one', async () => {
@@ -287,5 +392,131 @@ describe('tool annotations', () => {
     const listing = resultOf<ToolListing>(response);
     const build = listing.tools.find((entry) => entry.name === 'seatmap_build');
     expect(build?.annotations.destructiveHint).toBe(true);
+  });
+});
+
+describe('several profiles', () => {
+  function two(): { context: McpContext; stagePaths: string[]; livePaths: string[] } {
+    const stagePaths: string[] = [];
+    const livePaths: string[] = [];
+    return {
+      stagePaths,
+      livePaths,
+      context: serving([
+        slot('stage', 'https://editor.example.test', signedInClient(stagePaths)),
+        slot('live', 'https://editor.seatmap.pro', signedInClient(livePaths)),
+      ]),
+    };
+  }
+
+  interface SchemaListing {
+    tools: Array<{
+      name: string;
+      inputSchema: { properties: Record<string, { enum?: string[] }>; required?: string[] };
+    }>;
+  }
+
+  it('names the profiles in the instructions', async () => {
+    const response = await createHandler(two().context)(request('initialize'));
+    const { instructions } = resultOf<{ instructions: string }>(response);
+    expect(instructions).toMatch(/stage \(https:\/\/editor\.example\.test\)/);
+    expect(instructions).toMatch(/live \(https:\/\/editor\.seatmap\.pro, production\)/);
+    expect(instructions).toMatch(/"profile" argument/);
+    expect(instructions).toMatch(/When this connection opened/);
+  });
+
+  it('keeps the instructions free of profile talk while one is served', async () => {
+    const response = await createHandler(context(false))(request('initialize'));
+    expect(resultOf<{ instructions: string }>(response).instructions).not.toMatch(
+      /several editor instances/,
+    );
+  });
+
+  it('lists a required profile on tools that talk to an editor', async () => {
+    const response = await createHandler(two().context)(request('tools/list'));
+    const listing = resultOf<SchemaListing>(response);
+    const venues = listing.tools.find((entry) => entry.name === 'seatmap_list_venues');
+    const validate = listing.tools.find((entry) => entry.name === 'seatmap_validate_spec');
+
+    expect(venues?.inputSchema.required).toEqual(['profile']);
+    expect(venues?.inputSchema.properties['profile']?.enum).toEqual(['stage', 'live']);
+    expect(validate?.inputSchema.properties['profile']).toBeUndefined();
+  });
+
+  it('lists no profile while one is served', async () => {
+    const response = await createHandler(context(false))(request('tools/list'));
+    const listing = resultOf<SchemaListing>(response);
+    const venues = listing.tools.find((entry) => entry.name === 'seatmap_list_venues');
+    expect(venues?.inputSchema.properties['profile']).toBeUndefined();
+  });
+
+  it('sends a call to the profile it names and to no other', async () => {
+    const { context: several, stagePaths, livePaths } = two();
+    const response = await createHandler(several)(
+      request('tools/call', { name: 'seatmap_list_venues', arguments: { profile: 'live' } }),
+    );
+
+    expect(resultOf<ToolCallResult>(response).isError).toBe(false);
+    expect(livePaths).toEqual(['/api/venues/']);
+    expect(stagePaths).toEqual([]);
+  });
+
+  it('refuses a call that names no profile', async () => {
+    const { context: several, stagePaths, livePaths } = two();
+    const response = await createHandler(several)(
+      request('tools/call', { name: 'seatmap_list_venues' }),
+    );
+
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toMatch(/"profile" is required.*ask when that is not clear/);
+    expect([...stagePaths, ...livePaths]).toEqual([]);
+  });
+
+  it('refuses a profile it does not serve', async () => {
+    const response = await createHandler(two().context)(
+      request('tools/call', { name: 'seatmap_list_venues', arguments: { profile: 'dev' } }),
+    );
+
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toMatch(/does not serve a profile named "dev"/);
+  });
+
+  it('accepts the served name while one profile is served, and no other', async () => {
+    const handler = createHandler(context(false));
+    const named = await handler(
+      request('tools/call', { name: 'seatmap_list_venues', arguments: { profile: 'test' } }),
+    );
+    expect(resultOf<ToolCallResult>(named).isError).toBe(false);
+
+    const other = await handler(
+      request('tools/call', { name: 'seatmap_list_venues', arguments: { profile: 'live' } }),
+    );
+    expect(resultOf<ToolCallResult>(other).isError).toBe(true);
+  });
+
+  it('refuses to build against the production profile even with writes allowed', async () => {
+    const { context: several } = two();
+    const response = await createHandler({ ...several, allowWrite: true })(
+      request('tools/call', {
+        name: 'seatmap_build',
+        arguments: {
+          profile: 'live',
+          venueId: 1,
+          spec: {
+            schema: { name: 'Hall' },
+            sections: [
+              { name: 'A', type: 'grid', position: { x: 0, y: 0 }, rows: 2, seatsPerRow: 2 },
+            ],
+          },
+        },
+      }),
+    );
+
+    const result = resultOf<ToolCallResult>(response);
+    expect(result.isError).toBe(true);
+    expect(result.content[0]?.text).toMatch(/Refusing to build schema "Hall" against production/);
+    expect(result.content[0]?.text).not.toContain('--force');
   });
 });
