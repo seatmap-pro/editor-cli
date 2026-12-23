@@ -1,5 +1,8 @@
 import type { ResolvedTarget } from './profiles.js';
 
+export const SCRIPTED_SIGN_IN =
+  'A script can pass --email and --password, or set SEATMAP_EMAIL and SEATMAP_PASSWORD.';
+
 function shellWord(value: string): string {
   return /^[\w.:/@%+-]+$/.test(value) ? value : `'${value.replaceAll("'", `'\\''`)}'`;
 }

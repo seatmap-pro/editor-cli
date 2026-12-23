@@ -11,7 +11,7 @@ const LONG_DESCRIPTION = `Connects Claude to one or more Seatmap.pro editor inst
 
 Claude can page through venues, schemas and events, list organizations for an administrator, summarize a stored seatmap, and validate a build spec offline. Building a schema is off until "Allow builds" is switched on, and a production instance is never written to.
 
-Sign in from a terminal with "seatmap login --profile <name> --url <editor url>", once per instance, then list the profile names under "Profiles". Passwords never pass through Claude.`;
+Sign in from a terminal with "seatmap login --profile <name> --url <editor url>", once per instance, then list the profile names under "Profiles". The command opens your browser for the sign-in, and passwords never pass through Claude.`;
 
 export function bundleManifest(version: string): Record<string, unknown> {
   return {

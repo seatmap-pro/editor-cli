@@ -19,41 +19,60 @@ const useColor = (): boolean =>
 
 const ESC = '\u001b';
 
-const paint = (code: string, text: string): string =>
-  useColor() ? `${ESC}[${code}m${text}${ESC}[0m` : text;
+const RESET = '0';
+const STYLES = { bold: '1', dim: '2', red: '31', green: '32', yellow: '33' };
+const OWN_STYLE = `${ESC}\\[(?:${[RESET, ...Object.values(STYLES)].join('|')})m`;
+const CONTROL_CHARACTER = /[^\P{Cc}\n\t]/gu;
+const CONTROL_CHARACTER_OUTSIDE_STYLES = new RegExp(`(?!${OWN_STYLE})[^\\P{Cc}\\n\\t]`, 'gu');
 
-export const bold = (text: string): string => paint('1', text);
-export const dim = (text: string): string => paint('2', text);
-export const red = (text: string): string => paint('31', text);
-export const green = (text: string): string => paint('32', text);
-export const yellow = (text: string): string => paint('33', text);
+export const printable = (text: string): string =>
+  text.replace(useColor() ? CONTROL_CHARACTER_OUTSIDE_STYLES : CONTROL_CHARACTER, '');
+const inOneLine = (text: string): string => text.replace(/\p{Cc}+/gu, ' ');
+export const quoted = (name: string): string => `"${inOneLine(name)}"`;
+
+const paint = (code: string, text: string): string =>
+  useColor() ? `${ESC}[${code}m${text}${ESC}[${RESET}m` : text;
+
+export const bold = (text: string): string => paint(STYLES.bold, text);
+export const dim = (text: string): string => paint(STYLES.dim, text);
+export const red = (text: string): string => paint(STYLES.red, text);
+export const green = (text: string): string => paint(STYLES.green, text);
+export const yellow = (text: string): string => paint(STYLES.yellow, text);
 
 export function info(message: string): void {
   if (state.json) return;
-  process.stdout.write(`${message}\n`);
+  process.stdout.write(`${printable(message)}\n`);
 }
 
 export function detail(message: string): void {
   if (state.json || !state.verbose) return;
-  process.stderr.write(`${dim(message)}\n`);
+  process.stderr.write(`${dim(printable(message))}\n`);
+}
+
+export function notice(message: string): void {
+  process.stderr.write(`${printable(message)}\n`);
 }
 
 export function warn(message: string): void {
-  process.stderr.write(`${yellow('warning')} ${message}\n`);
+  process.stderr.write(`${yellow('warning')} ${printable(message)}\n`);
 }
 
 export function fail(message: string, hint?: string): void {
-  process.stderr.write(`${red('error')} ${message}\n`);
-  if (hint) process.stderr.write(`${dim(hint)}\n`);
+  process.stderr.write(`${red('error')} ${printable(message)}\n`);
+  if (hint) process.stderr.write(`${dim(printable(hint))}\n`);
 }
 
 export function success(message: string): void {
   if (state.json) return;
-  process.stdout.write(`${green('ok')} ${message}\n`);
+  process.stdout.write(`${green('ok')} ${printable(message)}\n`);
 }
 
 export function emitJson(value: unknown): void {
-  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+  const json = JSON.stringify(value, null, 2).replace(
+    /[\u007f-\u009f]/g,
+    (character) => `\\u00${character.charCodeAt(0).toString(16)}`,
+  );
+  process.stdout.write(`${json}\n`);
 }
 
 export interface Column<T> {
@@ -67,7 +86,7 @@ export function table<T>(rows: readonly T[], columns: readonly Column<T>[]): voi
     return;
   }
 
-  const cells = rows.map((row) => columns.map((column) => column.value(row)));
+  const cells = rows.map((row) => columns.map((column) => inOneLine(column.value(row))));
   const widths = columns.map((column, index) =>
     Math.max(column.header.length, ...cells.map((row) => (row[index] ?? '').length)),
   );

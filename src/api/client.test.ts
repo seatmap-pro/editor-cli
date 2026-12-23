@@ -89,8 +89,24 @@ describe('login', () => {
     },
   );
 
-  it('reports a server failure as an ApiError', async () => {
-    answer(500, { error: 'Internal Server Error' });
+  it('names the reason while the organization has sign-in switched off', async () => {
+    answer(403, { success: false, error: 'Organization is disabled' });
+    const client = new ApiClient({ baseUrl: 'https://editor.example.com' });
+
+    const refusal = client.login('user@example.com', 'secret');
+
+    await expect(refusal).rejects.toBeInstanceOf(AuthError);
+    await expect(refusal).rejects.toMatchObject({
+      message: 'Organization is disabled',
+      hint: 'Ask an administrator of the organization to switch sign-in on again.',
+    });
+  });
+
+  it.each([
+    [500, { error: 'Internal Server Error' }],
+    [403, { status: 403, error: 'Forbidden' }],
+  ])('reports an answer %i that refuses no sign-in as an ApiError', async (status, body) => {
+    answer(status, body);
     const client = new ApiClient({ baseUrl: 'https://editor.example.com' });
 
     await expect(client.login('user@example.com', 'secret')).rejects.toBeInstanceOf(ApiError);

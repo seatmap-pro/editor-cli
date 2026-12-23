@@ -69,7 +69,7 @@ export function storedSlot(name: string): ProfileSlot {
 
 function signInFromTerminal(profile: string, baseUrl: string | undefined): string {
   return (
-    `Sign in from a terminal with: ${signInCommand(profile, baseUrl)}\n` +
+    `Sign in with this command: ${signInCommand(profile, baseUrl)}\n` +
     'Then call the tool again. The server picks up the new session without a restart.'
   );
 }

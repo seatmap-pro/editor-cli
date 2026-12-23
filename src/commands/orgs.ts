@@ -2,7 +2,7 @@ import { writeFileSync } from 'node:fs';
 import { numberOption, positionalNumber, requiredString, stringOption } from '../cli/args.js';
 import { confirm } from '../cli/confirm.js';
 import { UsageError } from '../cli/errors.js';
-import { detail, emitJson, info, isJsonMode, output, success } from '../cli/output.js';
+import { detail, emitJson, info, isJsonMode, output, quoted, success } from '../cli/output.js';
 import { assertMutationAllowed } from '../config/guards.js';
 import { authenticatedContext } from './context.js';
 import type {
@@ -231,7 +231,7 @@ async function moveTenant(argv: readonly string[]): Promise<void> {
     withOrg: false,
   });
   await confirm({
-    question: `Move organization ${orgId} "${org.name}" from tenant ${org.tenantId ?? '?'} to tenant ${tenantId}?`,
+    question: `Move organization ${orgId} ${quoted(org.name)} from tenant ${org.tenantId ?? '?'} to tenant ${tenantId}?`,
     assumeYes: context.yes,
   });
 

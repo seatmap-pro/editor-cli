@@ -11,6 +11,13 @@ import { getProfile, normalizeBaseUrl, updateProfile } from '../config/profiles.
 import type { PersonalTokenDetails, Profile, StoredPersonalToken } from '../config/profiles.js';
 import { failureReason, jsonObject, refusedRedirect, textField, withoutSecrets } from './answer.js';
 import {
+  BROWSER_SIGN_IN_PATH,
+  SIGN_IN_PAGE,
+  offersBrowser,
+  readBrowserSession,
+  refusesCode,
+} from './browserSignIn.js';
+import {
   PERSONAL_TOKENS_PATH,
   heldPersonalToken,
   readIssuedToken,
@@ -290,6 +297,14 @@ export class ApiClient {
         );
   }
 
+  private unreachable(error: unknown, timeoutMs?: number): CliError {
+    return new CliError(
+      `Cannot reach ${this.baseUrl}: ${describeFetchFailure(error, timeoutMs)}`,
+      EXIT_FAILURE,
+      'Check --url, your network, and whether the editor service is running.',
+    );
+  }
+
   private async send(
     method: string,
     path: string,
@@ -318,11 +333,7 @@ export class ApiClient {
           });
     } catch (error) {
       if (error instanceof IndeterminateError) throw error;
-      throw new CliError(
-        `Cannot reach ${this.baseUrl}: ${describeFetchFailure(error, timeoutMs)}`,
-        EXIT_FAILURE,
-        'Check --url, your network, and whether the editor service is running.',
-      );
+      throw this.unreachable(error, timeoutMs);
     }
 
     const redirectedTo = refuseRedirect ? await refusedRedirect(response, url) : undefined;
@@ -417,10 +428,14 @@ export class ApiClient {
       { body: { username, password }, anonymous: true, withOrg: false, refuseRedirect: true },
       false,
     );
-    if (!response.ok && response.status !== 401) {
+    if (!response.ok && response.status !== 401 && response.status !== 403) {
       throw await this.apiError('POST', '/api/auth/login', response, password);
     }
-    const answer = jsonObject(await response.text());
+    const body = await response.text();
+    const answer = jsonObject(body);
+    if (response.status === 403 && answer?.success !== false) {
+      throw new ApiError('POST', '/api/auth/login', 403, withoutSecrets(body, [password]));
+    }
     if (answer === undefined) {
       throw new CliError(
         `${this.baseUrl} answered the sign-in with HTTP ${response.status} and something other than JSON`,
@@ -431,11 +446,71 @@ export class ApiClient {
     const payload = answer as Record<string, unknown> & LoginResponse;
     if (!payload.success || !payload.token) {
       const reason = textField(payload, 'error') ?? 'Login failed.';
-      throw new AuthError(withoutSecrets(reason, [password]), 'Check the email and password.');
+      throw new AuthError(
+        withoutSecrets(reason, [password]),
+        response.status === 403
+          ? 'Ask an administrator of the organization to switch sign-in on again.'
+          : 'Check the email and password.',
+      );
     }
     this.token = payload.token;
     this.refreshToken = payload.refreshToken;
     return withNamedUserFields(payload);
+  }
+
+  private async sendWithoutSession(
+    method: string,
+    path: string,
+    options: RequestOptions = {},
+  ): Promise<{ status: number; ok: boolean; body: string }> {
+    const timeoutMs = this.sessionTimeoutMs;
+    const response = await this.send(
+      method,
+      path,
+      { ...options, anonymous: true, withOrg: false, timeoutMs },
+      false,
+    );
+    try {
+      return { status: response.status, ok: response.ok, body: await response.text() };
+    } catch (error) {
+      throw this.unreachable(error, timeoutMs);
+    }
+  }
+
+  async offersBrowserSignIn(): Promise<boolean> {
+    const offer = await this.sendWithoutSession('GET', BROWSER_SIGN_IN_PATH, {
+      refuseRedirect: true,
+    });
+    if (offer.status === 404) return false;
+    if (!offer.ok) throw new ApiError('GET', BROWSER_SIGN_IN_PATH, offer.status, offer.body);
+    if (!offersBrowser(offer.body)) return false;
+    const page = await this.sendWithoutSession('GET', SIGN_IN_PAGE, { accept: 'text/html' });
+    return page.status !== 404;
+  }
+
+  async completeBrowserSignIn(code: string, codeVerifier: string): Promise<LoginResponse> {
+    const path = `${BROWSER_SIGN_IN_PATH}/session`;
+    const answer = await this.sendWithoutSession('POST', path, {
+      body: { code, codeVerifier },
+      refuseRedirect: true,
+    });
+    if (refusesCode(answer.status, answer.body)) {
+      throw new AuthError(
+        'The sign-in code is not valid or has expired.',
+        'Run the command again for a new link.',
+      );
+    }
+    if (!answer.ok) {
+      const clean = withoutSecrets(answer.body, [code, codeVerifier]);
+      throw new ApiError('POST', path, answer.status, clean);
+    }
+    const session = readBrowserSession(answer.body);
+    if (session === undefined) {
+      throw new CliError(`${this.baseUrl} answered with something other than a session`);
+    }
+    this.token = session.token;
+    this.refreshToken = session.refreshToken;
+    return withNamedUserFields(session);
   }
 
   async signInWithPersonalToken(

@@ -2,8 +2,6 @@ import { failureReason } from '../api/answer.js';
 import { ApiClient } from '../api/client.js';
 import { withoutSecret } from '../api/personalToken.js';
 import { CliError, EXIT_FAILURE, UsageError } from '../cli/errors.js';
-import { prompt } from '../cli/confirm.js';
-import { stringOption } from '../cli/args.js';
 import { dim, emitJson, info, isJsonMode, output, success, warn } from '../cli/output.js';
 import { utcMinute } from '../cli/time.js';
 import { isProductionTarget } from '../config/guards.js';
@@ -18,6 +16,7 @@ import {
   writeConfig,
 } from '../config/profiles.js';
 import type { Profile, StoredPersonalToken } from '../config/profiles.js';
+import { SIGN_IN_OPTIONS, authenticate } from '../login/authenticate.js';
 import { createContext, authenticatedContext } from './context.js';
 import type { CommandContext } from './context.js';
 import { TOKEN_OPTIONS, reportTokenSignIn, signInWithToken, tokenRequest } from './tokenSignIn.js';
@@ -25,11 +24,7 @@ import { TOKEN_OPTIONS, reportTokenSignIn, signInWithToken, tokenRequest } from 
 const CREATED_TOKEN = 'The personal access token created for this sign-in';
 const EARLIER_TOKEN = 'The personal access token this profile held before';
 
-const LOGIN_OPTIONS = {
-  email: { type: 'string' as const },
-  password: { type: 'string' as const },
-  ...TOKEN_OPTIONS,
-};
+const LOGIN_OPTIONS = { ...SIGN_IN_OPTIONS, ...TOKEN_OPTIONS };
 
 function otherCurrentProfile(name: string): string | undefined {
   const config = readConfig();
@@ -65,20 +60,7 @@ function holdsTokenOf(baseUrl: string, stored: Profile | undefined): boolean {
 export async function loginCommand(argv: readonly string[]): Promise<void> {
   const context = createContext(argv, LOGIN_OPTIONS);
   const requested = tokenRequest(context.values);
-
-  const email =
-    stringOption(context.values, 'email') ?? process.env.SEATMAP_EMAIL ?? (await prompt('Email'));
-
-  const password =
-    stringOption(context.values, 'password') ??
-    process.env.SEATMAP_PASSWORD ??
-    (await prompt('Password', { mask: true }));
-
-  if (email.length === 0 || password.length === 0) {
-    throw new UsageError('Email and password are required.');
-  }
-
-  const response = await context.client.login(email, password);
+  const response = await authenticate(context.client, context.values);
 
   const name = context.target.profileName;
   const production = isProductionTarget(context.target.baseUrl);
@@ -119,7 +101,7 @@ export async function loginCommand(argv: readonly string[]): Promise<void> {
   }
 
   success(
-    `Logged in to ${context.target.baseUrl} as ${response.user?.email ?? email} (profile "${name}")`,
+    `Logged in to ${context.target.baseUrl} as ${response.user?.email ?? 'unknown'} (profile "${name}")`,
   );
   reportTokenSignIn(signIn, name);
   await revokeTokenOf(replaced, EARLIER_TOKEN);

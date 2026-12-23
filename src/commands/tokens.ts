@@ -3,7 +3,7 @@ import type { PersonalTokenDTO } from '../api/types.js';
 import { positionalNumber } from '../cli/args.js';
 import { confirm } from '../cli/confirm.js';
 import { ApiError, CliError, UsageError } from '../cli/errors.js';
-import { dim, emitJson, info, isJsonMode, output, success } from '../cli/output.js';
+import { dim, emitJson, info, isJsonMode, output, quoted, success } from '../cli/output.js';
 import { utcMinute } from '../cli/time.js';
 import { assertMutationAllowed } from '../config/guards.js';
 import { listTokensCommand, signInCommand } from '../config/signIn.js';
@@ -91,7 +91,7 @@ async function revokeTokens(context: CommandContext): Promise<void> {
     })
     .sort((first, second) => Number(first.id === held) - Number(second.id === held));
 
-  const listing = chosen.map((token) => `  ${token.id} "${token.name}"`).join('\n');
+  const listing = chosen.map((token) => `  ${token.id} ${quoted(token.name)}`).join('\n');
   await confirm({
     question: `Revoke these personal access tokens on ${target.baseUrl}? Whatever signs in with them is signed out.\n${listing}`,
     assumeYes: context.yes,

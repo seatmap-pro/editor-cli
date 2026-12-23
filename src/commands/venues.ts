@@ -1,7 +1,7 @@
 import { numberOption, positionalNumber, requiredString, stringOption } from '../cli/args.js';
 import { confirm } from '../cli/confirm.js';
 import { CliError, EXIT_FAILURE, UsageError, describeError } from '../cli/errors.js';
-import { emitJson, info, isJsonMode, output, success } from '../cli/output.js';
+import { emitJson, info, isJsonMode, output, quoted, success } from '../cli/output.js';
 import { assertMutationAllowed } from '../config/guards.js';
 import { authenticatedContext } from './context.js';
 import type { MoveResult, Page, VenueDTO } from '../api/types.js';
@@ -132,7 +132,7 @@ async function moveVenue(argv: readonly string[]): Promise<void> {
 
   const venue = await context.client.getJson<VenueDTO>(`/api/venues/${venueId}`);
   await confirm({
-    question: `Move venue ${venueId} "${venue.name}" and every schema under it to organization ${targetOrg}?`,
+    question: `Move venue ${venueId} ${quoted(venue.name)} and every schema under it to organization ${targetOrg}?`,
     assumeYes: context.yes,
   });
 
@@ -169,7 +169,7 @@ async function deleteVenue(argv: readonly string[]): Promise<void> {
   const venues = await Promise.all(
     ids.map((id) => context.client.getJson<VenueDTO>(`/api/venues/${id}`)),
   );
-  const listing = venues.map((venue) => `  ${venue.id} "${venue.name}"`).join('\n');
+  const listing = venues.map((venue) => `  ${venue.id} ${quoted(venue.name)}`).join('\n');
   await confirm({
     question: `Delete these ${ids.length} venues and everything under them on ${context.target.baseUrl}?\n${listing}`,
     assumeYes: context.yes,

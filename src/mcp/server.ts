@@ -34,9 +34,12 @@ Writes are disabled unless the operator turned them on when starting the server,
 a build against a production host is refused outright.
 
 A tool that reports a missing or ended session names the "seatmap login" command that
-restores it. Give that command to the user to run in a terminal, and never ask for a
-password. Where the "seatmap" command is not installed, the same command runs as
-"npx @seatmap.pro/editor-cli login ...".`;
+restores it. The command opens the user's browser, where they sign in and allow it. When
+you can run commands on the user's computer, tell them to look at the browser and then run
+it in the background or with a time limit above ten minutes, which is how long it waits for
+them. Otherwise give it to them to run in a terminal. Never ask for a password or for the
+code the browser may show. Where the "seatmap" command is not installed, the same command
+runs as "npx @seatmap.pro/editor-cli login ...".`;
 
 function instructions(slots: readonly ProfileSlot[]): string {
   if (slots.length < 2) return INSTRUCTIONS;

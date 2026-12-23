@@ -57,10 +57,15 @@ afterEach(async () => {
   );
 });
 
-describe('a password or a token', () => {
+describe('a password, a sign-in code or a token', () => {
   it.each([
     ['a sign-in', 307, (client: ApiClient) => client.login('user@example.com', PASSWORD)],
     ['a sign-in', 308, (client: ApiClient) => client.login('user@example.com', PASSWORD)],
+    [
+      'a sign-in code',
+      307,
+      (client: ApiClient) => client.completeBrowserSignIn('code', 'verifier'),
+    ],
     ['a sign-out', 307, (client: ApiClient) => client.logout()],
     ['a sign-out', 302, (client: ApiClient) => client.logout()],
     ['a new token', 307, (client: ApiClient) => client.signInWithPersonalToken('laptop', 30)],
@@ -123,6 +128,26 @@ describe('an instance that redirects', () => {
 
     await closed;
   });
+
+  it('is named before it offers a sign-in through the browser', async () => {
+    const editor = await listen((request, response) => {
+      response.writeHead(301, { location: `${EDITOR}${request.url}` }).end();
+    });
+
+    await expect(signedIn(editor).offersBrowserSignIn()).rejects.toThrow(
+      `${editor} redirects to ${EDITOR}.`,
+    );
+  });
+
+  it('may send the browser on from its sign-in page', async () => {
+    const editor = await listen((request, response) => {
+      if (request.url === '/api/auth/cli') response.end('{"browser":true}');
+      else if (request.url === '/welcome') response.end('<!doctype html>');
+      else response.writeHead(302, { location: '/welcome' }).end();
+    });
+
+    await expect(signedIn(editor).offersBrowserSignIn()).resolves.toBe(true);
+  });
 });
 
 describe('an answer to a sign-in', () => {
@@ -172,6 +197,7 @@ describe('an error from an instance that repeats the request', () => {
   it.each([
     ['a sign-in', 500, (client: ApiClient) => client.login('user@example.com', PASSWORD)],
     ['a refused sign-in', 401, (client: ApiClient) => client.login('user@example.com', PASSWORD)],
+    ['a sign-in code', 500, (client: ApiClient) => client.completeBrowserSignIn(PASSWORD, SECRET)],
     ['a sign-out', 400, (client: ApiClient) => client.logout()],
     ['a new token', 403, (client: ApiClient) => client.signInWithPersonalToken('laptop', 30)],
     ['a renewal', 401, (client: ApiClient) => client.getJson('/api/venues/')],

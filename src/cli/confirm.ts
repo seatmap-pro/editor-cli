@@ -1,6 +1,7 @@
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import { RefusedError } from './errors.js';
+import { printable } from './output.js';
 
 export interface ConfirmOptions {
   question: string;
@@ -18,19 +19,18 @@ export async function confirm(options: ConfirmOptions): Promise<void> {
     );
   }
 
+  const question = printable(options.question);
   const rl = createInterface({ input: stdin, output: stdout });
   try {
     if (options.expected !== undefined) {
-      const answer = await rl.question(
-        `${options.question}\nType "${options.expected}" to confirm: `,
-      );
+      const answer = await rl.question(`${question}\nType "${options.expected}" to confirm: `);
       if (answer.trim() !== options.expected) {
         throw new RefusedError('Aborted: confirmation text did not match.');
       }
       return;
     }
 
-    const answer = await rl.question(`${options.question} [y/N] `);
+    const answer = await rl.question(`${question} [y/N] `);
     if (!/^y(es)?$/i.test(answer.trim())) {
       throw new RefusedError('Aborted by user.');
     }

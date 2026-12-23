@@ -140,7 +140,7 @@ function signInDetails(
   return {
     ...details,
     notice:
-      `This sign-in ends at ${utcMinute(expiresAt)}. The user can start a new one in a terminal with: ` +
+      `This sign-in ends at ${utcMinute(expiresAt)}. A new one starts with this command: ` +
       signInCommand(target.profileName, target.baseUrl),
   };
 }

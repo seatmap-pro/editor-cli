@@ -10,7 +10,7 @@ import {
 } from '../cli/args.js';
 import { confirm } from '../cli/confirm.js';
 import { CliError, EXIT_FAILURE, UsageError, describeError } from '../cli/errors.js';
-import { emitJson, info, isJsonMode, output, success } from '../cli/output.js';
+import { emitJson, info, isJsonMode, output, quoted, success } from '../cli/output.js';
 import { assertMutationAllowed } from '../config/guards.js';
 import { bindCommand } from './bind.js';
 import { labelsCommand } from './labels.js';
@@ -184,7 +184,7 @@ async function deleteSchema(argv: readonly string[]): Promise<void> {
       context.client.getJson<SchemaDTO>(`/api/venues/${venueId}/schemas/${id}`),
     ),
   );
-  const listing = schemas.map((schema) => `  ${schema.id} "${schema.name}"`).join('\n');
+  const listing = schemas.map((schema) => `  ${schema.id} ${quoted(schema.name)}`).join('\n');
   await confirm({
     question: `Delete these ${schemaIds.length} schemas from venue ${venueId} on ${context.target.baseUrl}?\n${listing}`,
     assumeYes: context.yes,
@@ -234,7 +234,7 @@ async function exportSeatmap(argv: readonly string[]): Promise<void> {
     return;
   }
 
-  process.stdout.write(serialized);
+  emitJson(seatmap);
 }
 
 async function exportSmp(argv: readonly string[]): Promise<void> {

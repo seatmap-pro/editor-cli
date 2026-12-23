@@ -4,7 +4,7 @@ import { SECTION_LAYOUT_GUIDANCE } from '../schema/layoutGuidance.js';
 const USAGE = `seatmap <command> [subcommand] [options]
 
 Commands
-  login                       Authenticate and store a profile
+  login                       Sign in through the browser and store a profile
   logout                      End the sign-in and drop the profile
   whoami                      Show the active profile, user and sign-in
   profiles [list|use <name>]  Inspect or switch stored profiles
@@ -64,7 +64,10 @@ Commands
   mcp bundle [--out <file>]   Write a connector bundle (.mcpb) for Claude Desktop
 
 Login options
-  --email <email>             Account to sign in to (default: ask)
+  --no-browser                Print the sign-in link instead of opening a browser
+  --email <email>             Sign in with a password, which is asked for, instead
+                              of the browser
+  --password <password>       The password for --email, for use in scripts
   --token-days <n>            Days the personal access token stays valid
                               (default: the longest the instance allows)
   --no-token                  Store an ordinary session instead of creating a
@@ -109,8 +112,8 @@ Environment
   SEATMAP_API_URL             Base URL, overrides the one the profile stores
   SEATMAP_PROFILE             Default profile name
   SEATMAP_TOKEN               Bearer token, used instead of a stored session
-  SEATMAP_EMAIL               Non-interactive login email
-  SEATMAP_PASSWORD            Non-interactive login password
+  SEATMAP_EMAIL               Email for a sign-in without a browser
+  SEATMAP_PASSWORD            Password for a sign-in without a browser
   SEATMAP_CLI_CONFIG          Config file path
   SEATMAP_CLI_PRODUCTION_HOSTS  Extra hosts treated as production`;
 

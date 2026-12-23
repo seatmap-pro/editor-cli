@@ -147,7 +147,7 @@ describe('seatmap_session', () => {
 
       expect(report).toMatchObject({
         notice:
-          'This sign-in ends at 2030-01-17 12:00 UTC. The user can start a new one in a terminal with: ' +
+          'This sign-in ends at 2030-01-17 12:00 UTC. A new one starts with this command: ' +
           'seatmap login --profile stage --url https://editor.example.test',
       });
     });
